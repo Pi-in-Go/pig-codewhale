@@ -20,6 +20,20 @@ const (
 	minRenderRows        = 5
 )
 
+// SessionSummary mirrors the discovered session metadata published by pig-codewhale.
+type SessionSummary struct {
+	ID            string `json:"id"`
+	Source        string `json:"source"`
+	Title         string `json:"title"`
+	Cwd           string `json:"cwd,omitempty"`
+	Active        bool   `json:"active,omitempty"`
+	UpdatedAt     string `json:"updatedAt,omitempty"`
+	Path          string `json:"path,omitempty"`
+	CodeWhalePath string `json:"codewhalePath,omitempty"`
+	PigPath       string `json:"pigPath,omitempty"`
+	MessageCount  int    `json:"messageCount,omitempty"`
+}
+
 // CodeWhaleState mirrors the JSON snapshot published by the pig-codewhale extension.
 type CodeWhaleState struct {
 	Version       string            `json:"version"`
@@ -34,6 +48,7 @@ type CodeWhaleState struct {
 	ReceiptCount  int               `json:"receiptCount"`
 	SnapshotCount int               `json:"snapshotCount"`
 	LinkedSession string            `json:"linkedSession,omitempty"`
+	Sessions      []SessionSummary  `json:"sessions,omitempty"`
 	Warnings      []string          `json:"warnings,omitempty"`
 }
 
@@ -132,6 +147,7 @@ type codewhaleSession struct {
 
 	nodes        map[fe.Region][]treeNode
 	theme        *fe.Theme
+	mark         *fe.Mark
 	sessionFile  string
 	programState string
 
@@ -143,8 +159,17 @@ type codewhaleSession struct {
 	overlayOrder   []string
 	activeOverlays map[string]struct{}
 
+	sidebarOpen     bool
+	sidebarTab      sidebarTab
+	sidebarSelected int
+	sidebarScroll   int
+	shortcutsOpen   bool
+	expandTools     bool
+	ctrlXPrefix     bool
+
 	scrollOffset int
 	spinnerTick  int
+	workingSince time.Time
 	stopCh       chan struct{}
 	stopOnce     sync.Once
 	spinStopCh   chan struct{}
@@ -274,6 +299,14 @@ func (s *codewhaleSession) Apply(frame fe.Frame) error {
 			}
 		}
 		s.theme = &t
+	}
+	if frame.Mark != nil {
+		cp := *frame.Mark
+		if len(frame.Mark.Pixels) > 0 {
+			cp.Pixels = make([]fe.MarkPixel, len(frame.Mark.Pixels))
+			copy(cp.Pixels, frame.Mark.Pixels)
+		}
+		s.mark = &cp
 	}
 
 	for _, op := range frame.Ops {
@@ -411,6 +444,13 @@ func (s *codewhaleSession) hasWorkingLocked() bool {
 
 func (s *codewhaleSession) syncSpinnerLocked() {
 	working := s.hasWorkingLocked()
+	if working {
+		if s.workingSince.IsZero() {
+			s.workingSince = time.Now()
+		}
+	} else {
+		s.workingSince = time.Time{}
+	}
 	if working && !s.spinRunning && !s.closed && !s.suspended {
 		stop := make(chan struct{})
 		s.spinStopCh = stop
@@ -464,6 +504,40 @@ func (s *codewhaleSession) HandleInput(data string) bool {
 			return false
 		}
 
+		// Handle Ctrl+X chord prefix (Ctrl+x a toggles the left-split sidebar).
+		if s.ctrlXPrefix {
+			s.ctrlXPrefix = false
+			if isRuneKey(data, "a") {
+				s.sidebarOpen = !s.sidebarOpen
+				if s.sidebarOpen {
+					s.shortcutsOpen = false
+					s.initSidebarSelectionLocked()
+				}
+				s.paintLocked()
+				return true
+			}
+		}
+		if tui.MatchesKey(data, tui.Key.Ctrl("x")) {
+			s.ctrlXPrefix = true
+			return true
+		}
+
+		// Handle keys while the docked sidebar owns focus.
+		if s.sidebarOpen {
+			var sbHandled bool
+			sbHandled, sendCmd, sendFn = s.handleSidebarInputLocked(data)
+			return sbHandled
+		}
+
+		// Handle keys while the shortcuts drawer is open.
+		if s.shortcutsOpen {
+			if isEscapeKey(data) || isQuestionKey(data) {
+				s.shortcutsOpen = false
+				s.paintLocked()
+				return true
+			}
+		}
+
 		// Shift+Tab cycles the 5-mode permission posture via /mode cycle.
 		if isShiftTabKey(data) {
 			if s.env.Send != nil {
@@ -473,7 +547,33 @@ func (s *codewhaleSession) HandleInput(data string) bool {
 			return true
 		}
 
-		// PageUp / PageDown scroll the transcript viewport.
+		// Pressing '←' on an empty composer opens the Sessions/Fleets/Receipts sidebar.
+		if isLeftKey(data) && s.isComposerEmptyLocked() {
+			s.sidebarOpen = true
+			s.shortcutsOpen = false
+			s.initSidebarSelectionLocked()
+			s.paintLocked()
+			return true
+		}
+
+		// Pressing '?' on an empty composer toggles the shortcuts drawer.
+		if isQuestionKey(data) && s.isComposerEmptyLocked() {
+			s.shortcutsOpen = !s.shortcutsOpen
+			if s.shortcutsOpen {
+				s.sidebarOpen = false
+			}
+			s.paintLocked()
+			return true
+		}
+
+		// Ctrl+T / Ctrl+O toggles tool card expansion.
+		if tui.MatchesKey(data, tui.Key.Ctrl("t")) || tui.MatchesKey(data, tui.Key.Ctrl("o")) {
+			s.expandTools = !s.expandTools
+			s.paintLocked()
+			return true
+		}
+
+		// PageUp / PageDown / End scroll the transcript viewport.
 		if tui.MatchesKey(data, tui.Key.PageUp) {
 			s.scrollOffset += max(1, s.rows/2)
 			s.paintLocked()
@@ -487,6 +587,14 @@ func (s *codewhaleSession) HandleInput(data string) bool {
 			s.paintLocked()
 			return true
 		}
+		if tui.MatchesKey(data, tui.Key.End) {
+			if s.scrollOffset > 0 {
+				s.scrollOffset = 0
+				s.paintLocked()
+				return true
+			}
+			return false
+		}
 		return false
 	}()
 
@@ -496,8 +604,78 @@ func (s *codewhaleSession) HandleInput(data string) bool {
 	return handled
 }
 
+func isEscapeKey(data string) bool {
+	return data == "\x1b" || tui.MatchesKey(data, tui.Key.Escape)
+}
+
+func isLeftKey(data string) bool {
+	return data == "\x1b[D" || tui.MatchesKey(data, "left") || tui.MatchesKey(data, tui.Key.Left)
+}
+
+func isRightKey(data string) bool {
+	return data == "\x1b[C" || tui.MatchesKey(data, "right") || tui.MatchesKey(data, tui.Key.Right)
+}
+
+func isUpKey(data string) bool {
+	return data == "\x1b[A" || tui.MatchesKey(data, "up") || tui.MatchesKey(data, tui.Key.Up)
+}
+
+func isDownKey(data string) bool {
+	return data == "\x1b[B" || tui.MatchesKey(data, "down") || tui.MatchesKey(data, tui.Key.Down)
+}
+
+func isTabKey(data string) bool {
+	return data == "\t" || tui.MatchesKey(data, "tab") || tui.MatchesKey(data, tui.Key.Tab)
+}
+
 func isShiftTabKey(data string) bool {
-	return tui.MatchesKey(data, tui.Key.Shift("tab")) || data == "\x1b[Z"
+	return data == "\x1b[Z" || tui.MatchesKey(data, "shift+tab") || tui.MatchesKey(data, tui.Key.Shift("tab"))
+}
+
+func isEnterKey(data string) bool {
+	return data == "\r" || data == "\n" || tui.MatchesKey(data, "enter") || tui.MatchesKey(data, tui.Key.Enter)
+}
+
+func isRuneKey(data, want string) bool {
+	if strings.EqualFold(data, want) {
+		return true
+	}
+	if ch, ok := tui.DecodePrintableKey(data); ok && strings.EqualFold(ch, want) {
+		return true
+	}
+	return false
+}
+
+func isQuestionKey(data string) bool {
+	if data == "?" {
+		return true
+	}
+	if ch, ok := tui.DecodePrintableKey(data); ok && ch == "?" {
+		return true
+	}
+	return false
+}
+
+func (s *codewhaleSession) isComposerEmptyLocked() bool {
+	for _, n := range s.nodes[fe.RegionDock] {
+		if ed, ok := n.Node.(fe.Editor); ok {
+			return ed.Text == ""
+		}
+	}
+	if s.lastEditor != nil {
+		return s.lastEditor.Text == ""
+	}
+	return true
+}
+
+func (s *codewhaleSession) effectiveCwdLocked() string {
+	if strings.TrimSpace(s.state.Cwd) != "" {
+		return strings.TrimSpace(s.state.Cwd)
+	}
+	if s.lastFooter != nil && strings.TrimSpace(s.lastFooter.Cwd) != "" {
+		return strings.TrimSpace(s.lastFooter.Cwd)
+	}
+	return ""
 }
 
 func (s *codewhaleSession) hasCapturingOverlayLocked() bool {
