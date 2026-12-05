@@ -1,0 +1,40 @@
+name: pig-codewhale
+description: "Unofficial Go port of CodeWhale (MIT) as a fused PiG Piglet with 5-mode permission posture (Shift+Tab), multi-model fleets, SHA-256 verifiable turn receipts, workspace snapshots/undo, bidirectional session takeover, and a native D91 CodeWhale TUI frontend."
+release:
+  version: 0.1.0
+build:
+  extensionRealization: fused
+  targets: [darwin/arm64, linux/amd64]
+
+tools: []
+
+packages:
+  pig-codewhale: local:../../components/pig-codewhale
+
+extensions:
+  - name: pig-codewhale
+    origins: [package:pig-codewhale]
+  - name: pig-mcp-adapter
+
+slots:
+  frontend:
+    member: ./frontend
+
+settings:
+  quietStartup: true
+
+strip:
+  commands:
+    - /bug
+    - /changelog
+    - /clone
+    - /debug
+    - /hotkeys
+    - /import
+    - /reload
+    - /scoped-models
+    - /session
+    - /share
+    - /thinking
+    - /tree
+    - /trust

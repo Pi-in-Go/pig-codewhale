@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "agent": "pig-codewhale",
+  "inventoryFile": "inventory.json",
+  "entries": [
+    {
+      "id": "policy:5-mode-posture",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/modes.go", "symbol": "EvaluateToolCall" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestPermissionModesAndEvaluation" }],
+      "proofCases": ["e2e/codewhale-plan-mode-and-receipts"]
+    },
+    {
+      "id": "command:mode",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension.go", "symbol": "cmdMode" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestPermissionModesAndEvaluation" }]
+    },
+    {
+      "id": "command:fleet",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension.go", "symbol": "cmdFleet" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestFleetConfigReadOnlyDropInAndWorkspaceOverlay" }]
+    },
+    {
+      "id": "config:codewhale-toml-dropin",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/fleet.go", "symbol": "LoadCodeWhaleConfig" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestFleetConfigReadOnlyDropInAndWorkspaceOverlay" }],
+      "proofCases": ["dropin/codewhale-config-readonly-dropin"]
+    },
+    {
+      "id": "command:receipts",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/receipts.go", "symbol": "VerifyReceipts" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestReceiptsHashChainAndTamperDetection" }],
+      "proofCases": ["e2e/codewhale-plan-mode-and-receipts"]
+    },
+    {
+      "id": "command:snapshot",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/snapshots.go", "symbol": "CreateSnapshot" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestWorkspaceSnapshotsCreateAndRestore" }]
+    },
+    {
+      "id": "command:undo",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension.go", "symbol": "cmdRestore" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestWorkspaceSnapshotsCreateAndRestore" }]
+    },
+    {
+      "id": "command:restore",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/snapshots.go", "symbol": "RestoreSnapshot" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestWorkspaceSnapshotsCreateAndRestore" }]
+    },
+    {
+      "id": "command:sessions",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/sessions.go", "symbol": "DiscoverSessions" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestBidirectionalSessionDiscoveryAndWriteBack" }]
+    },
+    {
+      "id": "command:takeover",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/sessions.go", "symbol": "AppendCodeWhaleTurn" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestBidirectionalSessionDiscoveryAndWriteBack" }]
+    },
+    {
+      "id": "ui:d91-codewhale-tui",
+      "status": "PORTED",
+      "code": [{ "file": "piglets/pig-codewhale/frontend/frontend.go", "symbol": "Frontend" }],
+      "unitTests": [{ "file": "piglets/pig-codewhale/frontend/frontend_test.go", "symbol": "TestFrontendStateExtractionAndNoColorCompliance" }],
+      "proofCases": ["pty/codewhale-d91-startup-and-resize"]
+    }
+  ]
+}

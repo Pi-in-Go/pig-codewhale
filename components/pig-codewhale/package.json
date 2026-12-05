@@ -1,0 +1,32 @@
+{
+  "name": "@pi-in-go/pig-codewhale",
+  "version": "0.1.0",
+  "description": "Pure-Go CodeWhale port for PiG: 5-mode permission posture, multi-model fleets, SHA-256 verifiable turn receipts, workspace snapshots/undo, and bidirectional session takeover",
+  "keywords": [
+    "pig-package",
+    "codewhale",
+    "fleet",
+    "receipts",
+    "snapshots",
+    "permissions",
+    "extension",
+    "piglet"
+  ],
+  "license": "MIT",
+  "author": "Pi-in-Go Contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pi-in-Go/pig-codewhale.git",
+    "directory": "components/pig-codewhale"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "extensions/pig-codewhale"
+    ]
+  }
+}

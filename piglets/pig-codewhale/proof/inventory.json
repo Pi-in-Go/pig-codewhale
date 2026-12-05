@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "name": "codewhale-hq/Codewhale",
+    "version": "main",
+    "repoUrl": "https://github.com/codewhale-hq/Codewhale",
+    "commit": "0026ae0447c2de4e86a10ea9cfe0859e171dce3c"
+  },
+  "items": [
+    { "id": "policy:5-mode-posture", "category": "permission", "name": "5-mode permission posture (Ask/Accept Edits/Plan/Auto-Review/Full Access)", "upstreamRef": "docs/MODES.md" },
+    { "id": "command:mode", "category": "command", "name": "/mode", "upstreamRef": "docs/MODES.md" },
+    { "id": "command:fleet", "category": "command", "name": "/fleet", "upstreamRef": "docs/FLEET.md" },
+    { "id": "config:codewhale-toml-dropin", "category": "config", "name": "~/.codewhale/config.toml read-only drop-in & .codewhale/fleets.json", "upstreamRef": "config.example.toml" },
+    { "id": "command:receipts", "category": "command", "name": "/receipts (SHA-256 verifiable turn receipts)", "upstreamRef": "docs/RECEIPTS.md" },
+    { "id": "command:snapshot", "category": "command", "name": "/snapshot", "upstreamRef": "docs/RECEIPTS.md" },
+    { "id": "command:undo", "category": "command", "name": "/undo", "upstreamRef": "README.md" },
+    { "id": "command:restore", "category": "command", "name": "/restore", "upstreamRef": "README.md" },
+    { "id": "command:sessions", "category": "command", "name": "/sessions", "upstreamRef": "docs/RECEIPTS.md" },
+    { "id": "command:takeover", "category": "command", "name": "/takeover (bidirectional write-back)", "upstreamRef": "docs/RECEIPTS.md" },
+    { "id": "ui:d91-codewhale-tui", "category": "ui", "name": "D91 CodeWhale TUI frontend", "upstreamRef": "README.md" }
+  ]
+}
