@@ -16,6 +16,8 @@ extensions:
     origins: [package:pig-codewhale]
   - name: pig-mcp-adapter
 
+contextFiles: trusted-only
+
 slots:
   frontend:
     member: ./frontend
@@ -37,4 +39,3 @@ strip:
     - /share
     - /thinking
     - /tree
-    - /trust

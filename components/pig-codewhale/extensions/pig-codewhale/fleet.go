@@ -21,6 +21,7 @@ type CodeWhaleConfig struct {
 	ActiveRole    string            `json:"activeRole"`
 	Roles         map[string]string `json:"roles"`
 	ConfigSources []string          `json:"configSources,omitempty"`
+	IgnoredFiles  []string          `json:"ignoredFiles,omitempty"`
 	Warnings      []string          `json:"warnings,omitempty"`
 }
 
@@ -55,8 +56,9 @@ func ResolveCodeWhaleHome(homeDir string) string {
 }
 
 // LoadCodeWhaleConfig loads configuration read-only from ~/.codewhale/config.toml
-// and overlays workspace <cwd>/.codewhale/fleets.json. It NEVER mutates config.toml.
-func LoadCodeWhaleConfig(cwd, homeDir string) CodeWhaleConfig {
+// and, only when projectTrusted is true, overlays workspace <cwd>/.codewhale/fleets.json.
+// It NEVER mutates config.toml.
+func LoadCodeWhaleConfig(cwd, homeDir string, projectTrusted bool) CodeWhaleConfig {
 	cwHome := ResolveCodeWhaleHome(homeDir)
 	cfg := CodeWhaleConfig{
 		CodeWhaleHome: cwHome,
@@ -72,26 +74,39 @@ func LoadCodeWhaleConfig(cwd, homeDir string) CodeWhaleConfig {
 		parseCodeWhaleTOML(string(raw), &cfg)
 	}
 
-	// 2. Workspace .codewhale/fleets.json overlay
+	// 2. Workspace .codewhale/fleets.json overlay (only under explicit project trust).
 	if cwd != "" {
 		fleetPath := filepath.Join(cwd, ".codewhale", "fleets.json")
-		if raw, err := os.ReadFile(fleetPath); err == nil {
-			var ff FleetFile
-			if err := json.Unmarshal(raw, &ff); err != nil {
-				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("invalid %s: %v", fleetPath, err))
-			} else {
-				cfg.ConfigSources = append(cfg.ConfigSources, fleetPath)
-				for role, model := range ff.Roles {
-					r := normalizeFleetRole(role)
-					if r != "" && strings.TrimSpace(model) != "" {
-						cfg.Roles[r] = strings.TrimSpace(model)
+		if _, statErr := os.Stat(fleetPath); statErr == nil {
+			if !projectTrusted {
+				cfg.IgnoredFiles = append(cfg.IgnoredFiles, ".codewhale/fleets.json")
+			} else if raw, err := os.ReadFile(fleetPath); err == nil {
+				var ff FleetFile
+				if err := json.Unmarshal(raw, &ff); err != nil {
+					cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("invalid %s: %v", fleetPath, err))
+				} else {
+					cfg.ConfigSources = append(cfg.ConfigSources, fleetPath)
+					for role, model := range ff.Roles {
+						r := normalizeDeclaredFleetRole(role)
+						if r != "" && strings.TrimSpace(model) != "" {
+							cfg.Roles[r] = strings.TrimSpace(model)
+						}
 					}
-				}
-				if r := normalizeFleetRole(ff.ActiveRole); r != "" {
-					cfg.ActiveRole = r
+					if r := normalizeFleetRole(ff.ActiveRole); r != "" {
+						if _, ok := cfg.Roles[r]; ok {
+							cfg.ActiveRole = r
+						} else {
+							cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("ignored unknown activeRole in %s", fleetPath))
+						}
+					}
 				}
 			}
 		}
+	}
+
+	// Ensure ActiveRole is always one of the declared role names, never free text.
+	if _, ok := cfg.Roles[cfg.ActiveRole]; !ok {
+		cfg.ActiveRole = "coder"
 	}
 
 	return cfg
@@ -133,17 +148,21 @@ func parseCodeWhaleTOML(content string, cfg *CodeWhaleConfig) {
 				cfg.DefaultModel = val
 			case "active_role", "fleet_role":
 				if r := normalizeFleetRole(val); r != "" {
-					cfg.ActiveRole = r
+					if _, ok := cfg.Roles[r]; ok {
+						cfg.ActiveRole = r
+					}
 				}
 			}
 		case "fleet", "fleet.roles":
 			switch key {
 			case "active_role", "default_role":
 				if r := normalizeFleetRole(val); r != "" {
-					cfg.ActiveRole = r
+					if _, ok := cfg.Roles[r]; ok {
+						cfg.ActiveRole = r
+					}
 				}
 			default:
-				if r := normalizeFleetRole(key); r != "" {
+				if r := normalizeDeclaredFleetRole(key); r != "" {
 					cfg.Roles[r] = val
 				}
 			}
@@ -209,6 +228,22 @@ func normalizeFleetRole(role string) string {
 	default:
 		return r
 	}
+}
+
+// normalizeDeclaredFleetRole normalizes a role name and validates that it is
+// safe for use as a fleet role identifier (alphanumeric, '-', '_'; max 32 chars).
+func normalizeDeclaredFleetRole(role string) string {
+	r := normalizeFleetRole(role)
+	if r == "" || len(r) > 32 {
+		return ""
+	}
+	for i := range len(r) {
+		c := r[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return r
 }
 
 // SaveWorkspaceFleet persists the workspace fleet role map to <cwd>/.codewhale/fleets.json.

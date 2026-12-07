@@ -90,7 +90,7 @@ coder = "gpt-5.3-codex"
 		t.Fatalf("SaveWorkspaceFleet failed: %v", err)
 	}
 
-	cfg := LoadCodeWhaleConfig(cwd, home)
+	cfg := LoadCodeWhaleConfig(cwd, home, true)
 	if cfg.DefaultMode != ModeAutoReview {
 		t.Fatalf("DefaultMode = %q, want auto-review", cfg.DefaultMode)
 	}
@@ -175,6 +175,9 @@ func TestReceiptsHashChainAndTamperDetection(t *testing.T) {
 
 func TestWorkspaceSnapshotsCreateAndRestore(t *testing.T) {
 	cwd := t.TempDir()
+	agentDir := t.TempDir()
+	t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
+
 	origFile := filepath.Join(cwd, "main.go")
 	if err := os.WriteFile(origFile, []byte("package main\n// v1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -188,17 +191,21 @@ func TestWorkspaceSnapshotsCreateAndRestore(t *testing.T) {
 		t.Fatalf("expected 1 file in snapshot, got %d", len(snap.Files))
 	}
 
-	// Mutate existing file and add a new untracked file.
+	// Mutate existing file, add a recorded turn-created file, and add an unrelated untracked file.
 	if err := os.WriteFile(origFile, []byte("package main\n// broken v2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	extraFile := filepath.Join(cwd, "extra.tmp")
-	if err := os.WriteFile(extraFile, []byte("junk"), 0o644); err != nil {
+	turnCreated := filepath.Join(cwd, "turn_new.tmp")
+	if err := os.WriteFile(turnCreated, []byte("created-in-turn"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unrelatedFile := filepath.Join(cwd, "keep_me.txt")
+	if err := os.WriteFile(unrelatedFile, []byte("user-owned"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Restore using unique prefix.
-	restoredManifest, restored, removed, err := RestoreSnapshot(cwd, snap.ID[:12])
+	// Restore using unique prefix, passing only the turn-created file for removal.
+	restoredManifest, restored, removed, err := RestoreSnapshot(cwd, snap.ID[:12], "turn_new.tmp")
 	if err != nil {
 		t.Fatalf("RestoreSnapshot failed: %v", err)
 	}
@@ -213,8 +220,11 @@ func TestWorkspaceSnapshotsCreateAndRestore(t *testing.T) {
 	if string(got) != "package main\n// v1\n" {
 		t.Fatalf("restored content = %q, want v1", string(got))
 	}
-	if _, err := os.Stat(extraFile); !os.IsNotExist(err) {
-		t.Fatalf("expected extra.tmp to be removed after restore")
+	if _, err := os.Stat(turnCreated); !os.IsNotExist(err) {
+		t.Fatalf("expected turn_new.tmp to be removed after restore")
+	}
+	if gotKeep, err := os.ReadFile(unrelatedFile); err != nil || string(gotKeep) != "user-owned" {
+		t.Fatalf("expected unrelated file keep_me.txt to survive restore, got %q err=%v", string(gotKeep), err)
 	}
 }
 

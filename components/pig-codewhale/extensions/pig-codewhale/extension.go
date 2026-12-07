@@ -52,6 +52,7 @@ type turnRecord struct {
 	Model          string
 	GitHeadBefore  string
 	SnapshotTaken  bool
+	SnapshotID     string
 	ToolCalls      []ReceiptToolCall
 	FilesTouched   []string
 	LastUserPrompt string
@@ -60,18 +61,21 @@ type turnRecord struct {
 type codewhaleRuntime struct {
 	mu sync.RWMutex
 
-	cfg           CodeWhaleConfig
-	mode          PermissionMode
-	cwd           string
-	homeDir       string
-	model         string
-	gitBranch     string
-	gitDirty      bool
-	receiptCount  int
-	snapshotCount int
-	linked        *LinkedSession
-	sessions      []SessionSummary
-	turn          turnRecord
+	cfg             CodeWhaleConfig
+	mode            PermissionMode
+	cwd             string
+	homeDir         string
+	model           string
+	gitBranch       string
+	gitDirty        bool
+	receiptCount    int
+	snapshotCount   int
+	projectTrusted  bool
+	lastTurnSnapID  string
+	lastTurnTouched []string
+	linked          *LinkedSession
+	sessions        []SessionSummary
+	turn            turnRecord
 
 	gitProbeRunning bool
 	gitProbePending bool
@@ -109,7 +113,24 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 			cwd, _ = os.Getwd()
 		}
 		home, _ := os.UserHomeDir()
-		cfg := LoadCodeWhaleConfig(cwd, home)
+		trusted := isProjectExplicitlyTrusted(ctx, cwd, home)
+		cfg := LoadCodeWhaleConfig(cwd, home, trusted)
+
+		var startupIgnored []string
+		startupIgnored = append(startupIgnored, cfg.IgnoredFiles...)
+		if untrackedSnaps := UntrackedProjectSnapshots(cwd); len(untrackedSnaps) > 0 {
+			for _, name := range untrackedSnaps {
+				startupIgnored = append(startupIgnored, ".codewhale/snapshots/"+name)
+			}
+		}
+		var startupWarn string
+		if len(startupIgnored) > 0 {
+			startupWarn = fmt.Sprintf(
+				"Ignored untrusted/untracked project files (%s). Run /trust then restart to load project config; project-local snapshots are never applied.",
+				strings.Join(startupIgnored, ", "),
+			)
+			cfg.Warnings = append(cfg.Warnings, startupWarn)
+		}
 
 		model := strings.TrimSpace(ctx.Model())
 		if model == "" && cfg.DefaultModel != "" {
@@ -122,18 +143,23 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		}
 
 		receipts, _ := LoadReceipts(cwd)
-		snaps, _ := ListSnapshots(cwd)
+		snaps, _ := ListSnapshotsInStore(cwd, ResolvePigAgentDir(home))
 
 		s.mu.Lock()
 		s.cfg = cfg
 		s.mode = cfg.DefaultMode
 		s.cwd = cwd
 		s.homeDir = home
+		s.projectTrusted = trusted
 		s.model = model
 		s.receiptCount = len(receipts)
 		s.snapshotCount = len(snaps)
 		s.shutdown = false
 		s.mu.Unlock()
+
+		if startupWarn != "" && ctx.HasUI() {
+			ctx.Notify(startupWarn, "warning")
+		}
 
 		s.refreshSessions(ctx)
 		s.publishState(ctx)
@@ -279,9 +305,12 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.mu.Lock()
 		tr := s.turn
 		s.turn = turnRecord{}
+		if tr.SnapshotTaken && tr.SnapshotID != "" {
+			s.lastTurnSnapID = tr.SnapshotID
+			s.lastTurnTouched = slices.Clone(tr.FilesTouched)
+		}
 		linked := s.linked
 		s.mu.Unlock()
-
 		if tr.Active && cwd != "" {
 			rec := TurnReceipt{
 				TurnIndex:     tr.TurnIndex,
@@ -500,10 +529,10 @@ func (s *codewhaleRuntime) cmdFleet(ctx sdk.Context, args string) error {
 		if len(fields) < 3 {
 			return sendCommandOutput(ctx, "Usage: /fleet set <role> <model>")
 		}
-		role := normalizeFleetRole(fields[1])
+		role := normalizeDeclaredFleetRole(fields[1])
 		model := strings.TrimSpace(fields[2])
 		if role == "" || model == "" {
-			return sendCommandOutput(ctx, "Usage: /fleet set <role> <model>")
+			return sendCommandOutput(ctx, "Usage: /fleet set <role> <model> (role must be alphanumeric, '-', or '_')")
 		}
 		s.mu.Lock()
 		if s.cfg.Roles == nil {
@@ -525,7 +554,6 @@ func (s *codewhaleRuntime) cmdFleet(ctx sdk.Context, args string) error {
 		}
 		s.publishState(ctx)
 		return sendCommandOutput(ctx, fmt.Sprintf("Fleet role %s set to %s (saved to .codewhale/fleets.json)", role, model))
-
 	default:
 		return sendCommandOutput(ctx, "Usage: /fleet [status | use <role> | set <role> <model>]")
 	}
@@ -593,10 +621,11 @@ func (s *codewhaleRuntime) cmdReceipts(ctx sdk.Context, args string) error {
 
 func (s *codewhaleRuntime) cmdSnapshot(ctx sdk.Context, args string) error {
 	cwd := s.currentCwd(ctx)
+	agentDir := ResolvePigAgentDir(s.currentHomeDir())
 	arg := strings.TrimSpace(args)
 
 	if strings.EqualFold(arg, "list") {
-		snaps, err := ListSnapshots(cwd)
+		snaps, err := ListSnapshotsInStore(cwd, agentDir)
 		if err != nil {
 			return sendCommandOutput(ctx, fmt.Sprintf("Failed to list snapshots: %v", err))
 		}
@@ -612,11 +641,11 @@ func (s *codewhaleRuntime) cmdSnapshot(ctx sdk.Context, args string) error {
 	}
 
 	head := probeGitHead(context.Background(), cwd)
-	m, err := CreateSnapshot(cwd, arg, head)
+	m, err := CreateSnapshotInStore(cwd, agentDir, arg, head)
 	if err != nil {
 		return sendCommandOutput(ctx, fmt.Sprintf("Failed to create snapshot: %v", err))
 	}
-	snaps, _ := ListSnapshots(cwd)
+	snaps, _ := ListSnapshotsInStore(cwd, agentDir)
 	s.mu.Lock()
 	s.snapshotCount = len(snaps)
 	s.mu.Unlock()
@@ -627,8 +656,17 @@ func (s *codewhaleRuntime) cmdSnapshot(ctx sdk.Context, args string) error {
 
 func (s *codewhaleRuntime) cmdRestore(ctx sdk.Context, args string) error {
 	cwd := s.currentCwd(ctx)
+	agentDir := ResolvePigAgentDir(s.currentHomeDir())
 	id := strings.TrimSpace(args)
-	m, restored, removed, err := RestoreSnapshot(cwd, id)
+
+	var createdAfter []string
+	s.mu.RLock()
+	if s.lastTurnSnapID != "" && (id == "" || id == "last" || id == "latest" || id == s.lastTurnSnapID || strings.HasPrefix(s.lastTurnSnapID, id)) {
+		createdAfter = slices.Clone(s.lastTurnTouched)
+	}
+	s.mu.RUnlock()
+
+	m, restored, removed, err := RestoreSnapshotFromStore(cwd, agentDir, id, createdAfter...)
 	if err != nil {
 		return sendCommandOutput(ctx, fmt.Sprintf("Restore failed: %v", err))
 	}
@@ -636,7 +674,6 @@ func (s *codewhaleRuntime) cmdRestore(ctx sdk.Context, args string) error {
 	s.publishState(ctx)
 	return sendCommandOutput(ctx, fmt.Sprintf("Restored snapshot %s (%s): %d files restored, %d newer files removed.", m.ID, m.Label, restored, removed))
 }
-
 func (s *codewhaleRuntime) cmdSessions(ctx sdk.Context) error {
 	s.refreshSessions(ctx)
 	s.mu.RLock()
@@ -723,7 +760,7 @@ func (s *codewhaleRuntime) cmdStatus(ctx sdk.Context) error {
 	}
 	b.WriteByte('\n')
 	fmt.Fprintf(&b, "  Receipts:  %d verified-ledger entries (.codewhale/receipts.jsonl)\n", st.ReceiptCount)
-	fmt.Fprintf(&b, "  Snapshots: %d available (.codewhale/snapshots/)\n", st.SnapshotCount)
+	fmt.Fprintf(&b, "  Snapshots: %d available (agent store)\n", st.SnapshotCount)
 	if st.LinkedSession != "" {
 		fmt.Fprintf(&b, "  Takeover:  linked to %s (append-only write-back)\n", st.LinkedSession)
 	}
@@ -797,7 +834,9 @@ func (s *codewhaleRuntime) buildPromptSection() string {
 		b.WriteString("You are in Plan mode (read-only). Do not attempt file edits or shell commands; produce a clear implementation plan.\n")
 	}
 	if st.FleetRole != "" {
-		fmt.Fprintf(&b, "Active multi-model fleet role: %s.\n", st.FleetRole)
+		if _, ok := st.FleetRoles[st.FleetRole]; ok {
+			fmt.Fprintf(&b, "Active multi-model fleet role: %s.\n", st.FleetRole)
+		}
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -813,6 +852,13 @@ func (s *codewhaleRuntime) currentCwd(ctx sdk.Context) string {
 		cwd, _ = os.Getwd()
 	}
 	return cwd
+}
+
+func (s *codewhaleRuntime) currentHomeDir() string {
+	s.mu.RLock()
+	home := s.homeDir
+	s.mu.RUnlock()
+	return home
 }
 
 func (s *codewhaleRuntime) recordToolCall(tc ReceiptToolCall, touched []string) {
@@ -836,12 +882,17 @@ func (s *codewhaleRuntime) ensurePreTurnSnapshot(cwd string) {
 	s.turn.SnapshotTaken = true
 	turnIdx := s.turn.TurnIndex
 	head := s.turn.GitHeadBefore
+	home := s.homeDir
 	s.mu.Unlock()
 
-	if _, err := CreateSnapshot(cwd, fmt.Sprintf("pre-turn-%d", turnIdx), head); err == nil {
-		snaps, _ := ListSnapshots(cwd)
+	agentDir := ResolvePigAgentDir(home)
+	if m, err := CreateSnapshotInStore(cwd, agentDir, fmt.Sprintf("pre-turn-%d", turnIdx), head); err == nil {
+		snaps, _ := ListSnapshotsInStore(cwd, agentDir)
 		s.mu.Lock()
 		s.snapshotCount = len(snaps)
+		if s.turn.Active && s.turn.TurnIndex == turnIdx {
+			s.turn.SnapshotID = m.ID
+		}
 		s.mu.Unlock()
 	}
 }
@@ -927,6 +978,25 @@ func (s *codewhaleRuntime) stopProbes() {
 	s.probeWg.Wait()
 }
 
+func hardenedGitCommand(ctx context.Context, cwd string, args ...string) *exec.Cmd {
+	baseArgs := []string{
+		"--no-pager",
+		"--no-optional-locks",
+		"-c", "core.fsmonitor=false",
+		"-c", "safe.bareRepository=explicit",
+		"-c", "diff.external=",
+		"-c", "core.pager=cat",
+	}
+	cmd := exec.CommandContext(ctx, "git", append(baseArgs, args...)...)
+	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(),
+		"GIT_PAGER=cat",
+		"GIT_EXTERNAL_DIFF=",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	return cmd
+}
+
 func probeGitStatus(parent context.Context, cwd string) (branch string, dirty bool) {
 	if cwd == "" {
 		return "", false
@@ -934,16 +1004,14 @@ func probeGitStatus(parent context.Context, cwd string) (branch string, dirty bo
 	ctx, cancel := context.WithTimeout(parent, gitProbeTimeout)
 	defer cancel()
 
-	brCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD")
-	brCmd.Dir = cwd
+	brCmd := hardenedGitCommand(ctx, cwd, "rev-parse", "--abbrev-ref", "HEAD")
 	brOut, err := brCmd.Output()
 	if err != nil {
 		return "", false
 	}
 	branch = strings.TrimSpace(string(brOut))
 
-	stCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain")
-	stCmd.Dir = cwd
+	stCmd := hardenedGitCommand(ctx, cwd, "status", "--porcelain", "--no-renames")
 	stOut, err := stCmd.Output()
 	if err != nil {
 		return branch, false
@@ -958,8 +1026,7 @@ func probeGitHead(parent context.Context, cwd string) string {
 	}
 	ctx, cancel := context.WithTimeout(parent, gitProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "rev-parse", "HEAD")
-	cmd.Dir = cwd
+	cmd := hardenedGitCommand(ctx, cwd, "rev-parse", "HEAD")
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
