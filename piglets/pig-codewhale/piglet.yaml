@@ -17,6 +17,9 @@ extensions:
   - name: pig-mcp-adapter
 
 contextFiles: trusted-only
+projectTrust:
+  paths:
+    - .codewhale
 
 slots:
   frontend:

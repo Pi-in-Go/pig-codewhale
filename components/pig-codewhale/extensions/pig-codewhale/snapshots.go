@@ -60,8 +60,8 @@ func SnapshotsDirForAgent(cwd, agentDir string) string {
 }
 
 func projectSnapshotKey(cwd string) string {
-	canon := canonicalTrustPath(cwd)
-	sum := sha256.Sum256([]byte(trustPathKey(canon)))
+	canon := canonicalProjectPath(cwd)
+	sum := sha256.Sum256([]byte(projectPathKey(canon)))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -245,7 +245,7 @@ func CreateSnapshotInStore(cwd, agentDir, label, gitHead string) (SnapshotManife
 	if err != nil {
 		return SnapshotManifest{}, err
 	}
-	idx.ProjectPath = canonicalTrustPath(cwd)
+	idx.ProjectPath = canonicalProjectPath(cwd)
 	idx.Entries = append(idx.Entries, snapshotIndexEntry{
 		ID:             manifest.ID,
 		Label:          manifest.Label,

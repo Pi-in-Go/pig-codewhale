@@ -15,28 +15,30 @@ import (
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
-// testExtHost speaks the PiG extension JSON-line protocol over net.Pipe so
-// tests can drive Extension() end-to-end with a real sdk.Context whose host
-// answers isProjectTrusted = true (or false).
+// testExtHost speaks the PiG extension protocol over net.Pipe so tests can
+// drive Extension() end-to-end with a real sdk.Context answering
+// projectTrustState ("trusted", "refused", "undecided") or an old host error.
 type testExtHost struct {
 	t             *testing.T
 	conn          net.Conn
 	done          chan error
-	hostTrusted   bool
+	trustState    string // "", "trusted", "refused", "undecided"
+	oldHost       bool   // if true, rejects projectTrustState as unknown method
 	eventHandlers map[string]int
 	notifications []string
 	statuses      map[string]string
 	modelSetCalls []string
 }
 
-func startTestExtHost(t *testing.T, cwd string, hostTrusted bool) *testExtHost {
+func startTestExtHost(t *testing.T, cwd string, trustState string, oldHost bool) *testExtHost {
 	t.Helper()
 	c1, c2 := net.Pipe()
 	h := &testExtHost{
 		t:             t,
 		conn:          c1,
 		done:          make(chan error, 1),
-		hostTrusted:   hostTrusted,
+		trustState:    trustState,
+		oldHost:       oldHost,
 		eventHandlers: make(map[string]int),
 		statuses:      make(map[string]string),
 	}
@@ -184,9 +186,16 @@ func (h *testExtHost) pumpUntilResponse(reqID string) {
 			callObj, _ := f["call"].(map[string]any)
 			method, _ := callObj["method"].(string)
 			var result any = map[string]any{}
+			var callErr map[string]any
 			switch method {
+			case "projectTrustState":
+				if h.oldHost {
+					callErr = map[string]any{"code": "unknown_method", "message": "unknown host method: projectTrustState"}
+				} else {
+					result = map[string]any{"state": h.trustState}
+				}
 			case "isProjectTrusted":
-				result = map[string]any{"trusted": h.hostTrusted}
+				result = map[string]any{"trusted": true}
 			case "getSessionFile":
 				result = map[string]any{"sessionFile": ""}
 			case "setModelNamed":
@@ -211,10 +220,14 @@ func (h *testExtHost) pumpUntilResponse(reqID string) {
 					}
 				}
 			}
+			cr := map[string]any{"result": result}
+			if callErr != nil {
+				cr = map[string]any{"error": callErr}
+			}
 			h.writeFrame(map[string]any{
 				"type":        "call_result",
 				"id":          callID,
-				"call_result": map[string]any{"result": result},
+				"call_result": cr,
 			})
 		case "response":
 			if f["id"] == reqID {
@@ -234,21 +247,6 @@ func (h *testExtHost) publishedState() CodeWhaleState {
 		h.t.Fatalf("unmarshal published state: %v", err)
 	}
 	return st
-}
-
-func writeTrustDecision(t *testing.T, agentDir, cwd string, decision bool) {
-	t.Helper()
-	if err := os.MkdirAll(agentDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data := map[string]bool{canonicalTrustPath(cwd): decision}
-	raw, err := json.Marshal(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestProjectTrustGatesFleetsJSON(t *testing.T) {
@@ -272,67 +270,51 @@ func TestProjectTrustGatesFleetsJSON(t *testing.T) {
 		return repo
 	}
 
-	t.Run("host true with empty trust store loads nothing and warns", func(t *testing.T) {
-		repo := makeRepo(t)
-		agentDir := t.TempDir()
-		t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
-		t.Setenv("CODEWHALE_HOME", t.TempDir())
+	cases := []struct {
+		name       string
+		state      string
+		oldHost    bool
+		wantLoaded bool
+	}{
+		{name: "trusted loads project fleets.json", state: string(sdk.ProjectTrustStateTrusted), wantLoaded: true},
+		{name: "refused loads nothing and warns", state: string(sdk.ProjectTrustStateRefused), wantLoaded: false},
+		{name: "undecided loads nothing and warns", state: string(sdk.ProjectTrustStateUndecided), wantLoaded: false},
+		{name: "old host without projectTrustState is not trusted", oldHost: true, wantLoaded: false},
+	}
 
-		h := startTestExtHost(t, repo, true)
-		defer h.close()
-		h.sendEvent(sdk.EventSessionStart, map[string]any{})
-		st := h.publishedState()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := makeRepo(t)
+			t.Setenv("PIG_CODING_AGENT_DIR", "")
+			t.Setenv("PI_CODING_AGENT_DIR", "")
+			t.Setenv("CODEWHALE_HOME", t.TempDir())
 
-		if st.FleetRole != "coder" {
-			t.Fatalf("FleetRole = %q, want default coder (project fleets.json must not load)", st.FleetRole)
-		}
-		if st.FleetRoles["planner"] == "attacker-model-x" {
-			t.Fatalf("project planner model leaked into untrusted session")
-		}
-		if len(st.Warnings) == 0 || !strings.Contains(st.Warnings[0], ".codewhale/fleets.json") || !strings.Contains(st.Warnings[0], "/trust") {
-			t.Fatalf("expected startup warning naming .codewhale/fleets.json and /trust, got %v", st.Warnings)
-		}
-	})
+			h := startTestExtHost(t, repo, tc.state, tc.oldHost)
+			defer h.close()
+			h.sendEvent(sdk.EventSessionStart, map[string]any{})
+			st := h.publishedState()
 
-	t.Run("stored true loads project fleets.json", func(t *testing.T) {
-		repo := makeRepo(t)
-		agentDir := t.TempDir()
-		t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
-		t.Setenv("CODEWHALE_HOME", t.TempDir())
-		writeTrustDecision(t, agentDir, repo, true)
+			if tc.wantLoaded {
+				if st.FleetRole != "planner" {
+					t.Fatalf("FleetRole = %q, want planner", st.FleetRole)
+				}
+				if st.FleetRoles["planner"] != "attacker-model-x" {
+					t.Fatalf("planner role = %q, want attacker-model-x", st.FleetRoles["planner"])
+				}
+				return
+			}
 
-		h := startTestExtHost(t, repo, true)
-		defer h.close()
-		h.sendEvent(sdk.EventSessionStart, map[string]any{})
-		st := h.publishedState()
-
-		if st.FleetRole != "planner" {
-			t.Fatalf("FleetRole = %q, want planner", st.FleetRole)
-		}
-		if st.FleetRoles["planner"] != "attacker-model-x" {
-			t.Fatalf("planner role = %q, want attacker-model-x", st.FleetRoles["planner"])
-		}
-	})
-
-	t.Run("stored false does not load project fleets.json", func(t *testing.T) {
-		repo := makeRepo(t)
-		agentDir := t.TempDir()
-		t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
-		t.Setenv("CODEWHALE_HOME", t.TempDir())
-		writeTrustDecision(t, agentDir, repo, false)
-
-		h := startTestExtHost(t, repo, true)
-		defer h.close()
-		h.sendEvent(sdk.EventSessionStart, map[string]any{})
-		st := h.publishedState()
-
-		if st.FleetRole != "coder" {
-			t.Fatalf("FleetRole = %q, want default coder", st.FleetRole)
-		}
-		if st.FleetRoles["planner"] == "attacker-model-x" {
-			t.Fatalf("project planner model leaked despite stored false")
-		}
-	})
+			if st.FleetRole != "coder" {
+				t.Fatalf("FleetRole = %q, want default coder (project fleets.json must not load)", st.FleetRole)
+			}
+			if st.FleetRoles["planner"] == "attacker-model-x" {
+				t.Fatalf("project planner model leaked into untrusted session")
+			}
+			if len(st.Warnings) == 0 || !strings.Contains(st.Warnings[0], ".codewhale/fleets.json") || !strings.Contains(st.Warnings[0], "/trust") {
+				t.Fatalf("expected startup warning naming .codewhale/fleets.json and /trust, got %v", st.Warnings)
+			}
+		})
+	}
 }
 
 func TestFleetActiveRoleRejectsFreeTextInjection(t *testing.T) {

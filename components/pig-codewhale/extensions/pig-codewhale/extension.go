@@ -113,7 +113,7 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 			cwd, _ = os.Getwd()
 		}
 		home, _ := os.UserHomeDir()
-		trusted := isProjectExplicitlyTrusted(ctx, cwd, home)
+		trusted := isProjectExplicitlyTrusted(ctx)
 		cfg := LoadCodeWhaleConfig(cwd, home, trusted)
 
 		var startupIgnored []string
@@ -126,7 +126,7 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		var startupWarn string
 		if len(startupIgnored) > 0 {
 			startupWarn = fmt.Sprintf(
-				"Ignored untrusted/untracked project files (%s). Run /trust then restart to load project config; project-local snapshots are never applied.",
+				"Project files skipped (%s): project is not trusted (run /trust then restart to allow project config; project-local snapshots are never applied).",
 				strings.Join(startupIgnored, ", "),
 			)
 			cfg.Warnings = append(cfg.Warnings, startupWarn)
