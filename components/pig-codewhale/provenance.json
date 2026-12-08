@@ -1,0 +1,17 @@
+{
+  "origin": "port",
+  "authors": [
+    "Michael Kinsy"
+  ],
+  "license": "MIT",
+  "licenseFile": "../../LICENSE",
+  "upstreams": [
+    {
+      "name": "codewhale-hq/Codewhale",
+      "repo": "https://github.com/codewhale-hq/Codewhale",
+      "commit": "0026ae0447c2de4e86a10ea9cfe0859e171dce3c",
+      "license": "MIT",
+      "notes": "Go PiG port of CodeWhale permission posture, multi-model fleets, turn receipts, workspace snapshots, and session takeover."
+    }
+  ]
+}

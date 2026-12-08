@@ -1,0 +1,11 @@
+{"id": "command:fleet", "area": "command", "title": "/fleet", "tier": "unit-proven"}
+{"id": "command:mode", "area": "command", "title": "/mode", "tier": "unit-proven"}
+{"id": "command:receipts", "area": "command", "title": "/receipts (SHA-256 verifiable turn receipts)", "tier": "runtime-proven"}
+{"id": "command:restore", "area": "command", "title": "/restore", "tier": "unit-proven"}
+{"id": "command:sessions", "area": "command", "title": "/sessions", "tier": "unit-proven"}
+{"id": "command:snapshot", "area": "command", "title": "/snapshot", "tier": "unit-proven"}
+{"id": "command:takeover", "area": "command", "title": "/takeover (bidirectional write-back)", "tier": "unit-proven"}
+{"id": "command:undo", "area": "command", "title": "/undo", "tier": "unit-proven"}
+{"id": "config:codewhale-toml-dropin", "area": "config", "title": "~/.codewhale/config.toml read-only drop-in & .codewhale/fleets.json", "tier": "runtime-proven"}
+{"id": "policy:5-mode-posture", "area": "permission", "title": "5-mode permission posture (Ask/Accept Edits/Plan/Auto-Review/Full Access)", "tier": "runtime-proven"}
+{"id": "ui:d91-codewhale-tui", "area": "ui", "title": "D91 CodeWhale TUI frontend", "tier": "runtime-proven"}

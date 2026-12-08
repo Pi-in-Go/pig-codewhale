@@ -1,14 +1,62 @@
-# `pig-codewhale`
+<h1 align="center">pig-codewhale</h1>
 
-Unofficial Go port of [CodeWhale](https://github.com/codewhale-hq/Codewhale) (MIT) as a single fused [PiG](https://github.com/MichaelKinsy/PiG) v0.9.0 Piglet binary with a native D91 CodeWhale TUI frontend.
+<p align="center">
+  Unofficial Go port of CodeWhale as a fused PiG Piglet.
+</p>
 
-## Features
-- **5-Mode Permission Posture (`Shift+Tab` & `/mode`)**: `Ask` → `Accept Edits` → `Plan` → `Auto-Review` → `Full Access`, enforced in `EventToolCall`.
-- **Multi-Model Fleets (`/fleet`)**: Read-only `~/.codewhale/config.toml` drop-in + workspace `.codewhale/fleets.json` overlay for `planner`, `coder`, `reviewer`, and `fast` role routing.
-- **Verifiable Turn Receipts (`/receipts`)**: SHA-256 hash-chained tamper-evident turn receipts persisted to `.codewhale/receipts.jsonl` with `/receipts [verify|last|clear]`.
-- **Workspace Snapshots & Rollback (`/snapshot`, `/undo`, `/restore <id>`)**: Automatic pre-turn workspace snapshots before mutating turns so `/undo` cleanly restores workspace files.
-- **Bidirectional Session Takeover (`/sessions`, `/takeover <id|unlink>`)**: Discovers both CodeWhale (`~/.codewhale/sessions/*.jsonl`) and PiG sessions with append-only write-back.
-- **Native D91 CodeWhale TUI**: `>_ PiG-CodeWhale` header, live 5-mode posture badge (`Shift+Tab`), Fleet role pill, Receipt count badge, `NO_COLOR=1` compliance, and resize-safe layout.
+<p align="center">
+  <a href="https://github.com/Pi-in-Go/pig-codewhale/actions/workflows/ci.yml"><img src="https://github.com/Pi-in-Go/pig-codewhale/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8" alt="Go: 1.26+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
+  <br>
+  <a href="https://github.com/codewhale-hq/Codewhale"><img src="https://img.shields.io/badge/Upstream-Codewhale-8A2BE2" alt="Upstream: Codewhale"></a>
+  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-pi--in--go.dev-25c99b" alt="PiG: pi-in-go.dev"></a>
+</p>
 
-## Verification
-Verified with `pig-porter` v4.0 (`0 P0, 0 P1, 0 P2` static audit, 100% portmap parity, drop-in + E2E + live PTY frame invariants). See [`piglets/pig-codewhale/PARITY.md`](piglets/pig-codewhale/PARITY.md).
+---
+
+`pig-codewhale` ports [CodeWhale](https://github.com/codewhale-hq/Codewhale) (commit `0026ae0447`, MIT) to [PiG](https://github.com/MichaelKinsy/PiG) as a single Go binary with a terminal frontend and read-only `~/.codewhale/config.toml` drop-in support.
+
+## Build and run
+
+Requires Go 1.26+ and a matching `pig` binary.
+
+```sh
+mkdir -p dist/staged/piglets/pig-codewhale/packages
+cp -R piglets/pig-codewhale/. dist/staged/piglets/pig-codewhale/
+cp -R components/pig-codewhale dist/staged/piglets/pig-codewhale/packages/pig-codewhale
+sed 's|local:\.\./\.\./components/pig-codewhale|local:./packages/pig-codewhale|g' \
+  piglets/pig-codewhale/piglet.yaml > dist/staged/piglets/pig-codewhale/piglet.yaml
+
+pig piglet validate dist/staged/piglets/pig-codewhale/piglet.yaml
+pig piglet build dist/staged/piglets/pig-codewhale/piglet.yaml --format binary --out ./pig-codewhale
+./pig-codewhale
+```
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `/mode` (or `Shift+Tab`) | Switch permission posture (`Ask`, `Accept Edits`, `Plan`, `Auto-Review`, `Full Access`) |
+| `/fleet` | Inspect or select multi-model fleet roles (`~/.codewhale/config.toml` + `.codewhale/fleets.json`) |
+| `/receipts` | View SHA-256 hash-chained turn receipts |
+| `/snapshot`, `/undo`, `/restore <id>` | Manage pre-turn workspace snapshots and rollbacks |
+| `/sessions`, `/takeover <id\|unlink>` | Discover and take over CodeWhale or PiG sessions |
+
+## Layout
+
+```text
+components/pig-codewhale/   Go extension (posture, fleets, receipts, snapshots, sessions)
+piglets/pig-codewhale/      Piglet manifest, terminal frontend, PARITY.md, proof/
+```
+
+## Test
+
+```sh
+go -C components/pig-codewhale/extensions/pig-codewhale test -count=1 ./...
+go -C piglets/pig-codewhale/frontend test -count=1 ./...
+```
+
+## Upstream and license
+
+Unofficial Go port of [codewhale-hq/Codewhale](https://github.com/codewhale-hq/Codewhale); not affiliated with or endorsed by CodeWhale. Licensed under [MIT](LICENSE); see [`components/pig-codewhale/provenance.json`](components/pig-codewhale/provenance.json) and [`piglets/pig-codewhale/PARITY.md`](piglets/pig-codewhale/PARITY.md).
