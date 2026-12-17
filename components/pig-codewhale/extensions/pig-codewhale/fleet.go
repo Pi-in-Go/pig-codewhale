@@ -20,9 +20,31 @@ type CodeWhaleConfig struct {
 	DefaultModel  string            `json:"defaultModel,omitempty"`
 	ActiveRole    string            `json:"activeRole"`
 	Roles         map[string]string `json:"roles"`
+	Verbosity     string            `json:"verbosity,omitempty"`     // "normal" | "concise" | "lean"
+	ChromeDensity string            `json:"chromeDensity,omitempty"` // "comfortable" | "quiet"
 	ConfigSources []string          `json:"configSources,omitempty"`
 	IgnoredFiles  []string          `json:"ignoredFiles,omitempty"`
 	Warnings      []string          `json:"warnings,omitempty"`
+}
+
+// NormalizeVerbosity validates a config.toml root verbosity value.
+func NormalizeVerbosity(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "normal", "concise", "lean":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeChromeDensity validates a config.toml root chrome_density value.
+func NormalizeChromeDensity(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "comfortable", "quiet":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
 }
 
 // FleetFile is the JSON schema stored in <cwd>/.codewhale/fleets.json.
@@ -65,6 +87,8 @@ func LoadCodeWhaleConfig(cwd, homeDir string, projectTrusted bool) CodeWhaleConf
 		DefaultMode:   ModeAcceptEdits,
 		ActiveRole:    "coder",
 		Roles:         DefaultFleetRoles(),
+		Verbosity:     "normal",
+		ChromeDensity: "comfortable",
 	}
 
 	// 1. Read-only drop-in from ~/.codewhale/config.toml
@@ -151,6 +175,14 @@ func parseCodeWhaleTOML(content string, cfg *CodeWhaleConfig) {
 					if _, ok := cfg.Roles[r]; ok {
 						cfg.ActiveRole = r
 					}
+				}
+			case "verbosity":
+				if v, ok := NormalizeVerbosity(val); ok {
+					cfg.Verbosity = v
+				}
+			case "chrome_density":
+				if d, ok := NormalizeChromeDensity(val); ok {
+					cfg.ChromeDensity = d
 				}
 			}
 		case "fleet", "fleet.roles":

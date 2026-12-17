@@ -6,8 +6,6 @@ build:
   extensionRealization: fused
   targets: [darwin/arm64, linux/amd64]
 
-tools: []
-
 packages:
   pig-codewhale: local:../../components/pig-codewhale
 
@@ -17,9 +15,6 @@ extensions:
   - name: pig-mcp-adapter
 
 contextFiles: trusted-only
-projectTrust:
-  paths:
-    - .codewhale
 
 slots:
   frontend:

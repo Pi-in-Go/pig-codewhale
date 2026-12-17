@@ -21,19 +21,27 @@ type ReceiptToolCall struct {
 	Blocked   bool   `json:"blocked,omitempty"`
 }
 
+// ReceiptResolvedRoute records the effective model & fleet route resolved for a turn.
+type ReceiptResolvedRoute struct {
+	Role         string `json:"role,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Coordination bool   `json:"coordination,omitempty"`
+}
+
 // TurnReceipt is a SHA-256 tamper-evident record of one agent turn, chained to PrevHash.
 type TurnReceipt struct {
-	TurnIndex     int               `json:"turnIndex"`
-	Timestamp     string            `json:"timestamp"`
-	Mode          PermissionMode    `json:"mode"`
-	FleetRole     string            `json:"fleetRole,omitempty"`
-	Model         string            `json:"model,omitempty"`
-	ToolCalls     []ReceiptToolCall `json:"toolCalls,omitempty"`
-	FilesTouched  []string          `json:"filesTouched,omitempty"`
-	GitHeadBefore string            `json:"gitHeadBefore,omitempty"`
-	GitHeadAfter  string            `json:"gitHeadAfter,omitempty"`
-	PrevHash      string            `json:"prevHash"`
-	Hash          string            `json:"hash"`
+	TurnIndex     int                   `json:"turnIndex"`
+	Timestamp     string                `json:"timestamp"`
+	Mode          PermissionMode        `json:"mode"`
+	FleetRole     string                `json:"fleetRole,omitempty"`
+	Model         string                `json:"model,omitempty"`
+	ResolvedRoute *ReceiptResolvedRoute `json:"resolvedRoute,omitempty"`
+	ToolCalls     []ReceiptToolCall     `json:"toolCalls,omitempty"`
+	FilesTouched  []string              `json:"filesTouched,omitempty"`
+	GitHeadBefore string                `json:"gitHeadBefore,omitempty"`
+	GitHeadAfter  string                `json:"gitHeadAfter,omitempty"`
+	PrevHash      string                `json:"prevHash"`
+	Hash          string                `json:"hash"`
 }
 
 // ReceiptVerifyResult reports the integrity check of .codewhale/receipts.jsonl.
@@ -190,6 +198,10 @@ func FormatReceiptSummary(r TurnReceipt) string {
 	fmt.Fprintf(&b, "Receipt #%d · %s · %s · sha256:%s\n", r.TurnIndex, ModeBadge(r.Mode), r.Timestamp, shortHash(r.Hash))
 	if r.Model != "" || r.FleetRole != "" {
 		fmt.Fprintf(&b, "  Model: %s (fleet role: %s)\n", r.Model, r.FleetRole)
+	}
+	if r.ResolvedRoute != nil {
+		fmt.Fprintf(&b, "  Resolved route: role=%s model=%s coordination=%v\n",
+			r.ResolvedRoute.Role, r.ResolvedRoute.Model, r.ResolvedRoute.Coordination)
 	}
 	if r.GitHeadBefore != "" || r.GitHeadAfter != "" {
 		fmt.Fprintf(&b, "  Git HEAD: %s -> %s\n", shortHash(r.GitHeadBefore), shortHash(r.GitHeadAfter))

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "upstream": {
     "name": "codewhale-hq/Codewhale",
-    "version": "main",
+    "version": "v0.10.5",
     "repoUrl": "https://github.com/codewhale-hq/Codewhale",
-    "commit": "0026ae0447c2de4e86a10ea9cfe0859e171dce3c"
+    "commit": "fbfb04730783a5ba2242b3307939c3cda58a951e"
   },
   "items": [
     { "id": "policy:5-mode-posture", "category": "permission", "name": "5-mode permission posture (Ask/Accept Edits/Plan/Auto-Review/Full Access)", "upstreamRef": "docs/MODES.md" },
@@ -17,6 +17,10 @@
     { "id": "command:restore", "category": "command", "name": "/restore", "upstreamRef": "README.md" },
     { "id": "command:sessions", "category": "command", "name": "/sessions", "upstreamRef": "docs/RECEIPTS.md" },
     { "id": "command:takeover", "category": "command", "name": "/takeover (bidirectional write-back)", "upstreamRef": "docs/RECEIPTS.md" },
-    { "id": "ui:d91-codewhale-tui", "category": "ui", "name": "D91 CodeWhale TUI frontend", "upstreamRef": "README.md" }
+    { "id": "ui:d91-codewhale-tui", "category": "ui", "name": "D91 CodeWhale TUI frontend", "upstreamRef": "README.md" },
+    { "id": "command:fleet-coordination", "category": "command", "name": "/fleet on|off|<task>|help coordination mode", "upstreamRef": "crates/commands/src/fleet_lane/fleet.rs" },
+    { "id": "receipt:resolved-route", "category": "command", "name": "TurnReceipt resolvedRoute (role, model, coordination) tracking", "upstreamRef": "crates/app-server/src/runtime_api.rs" },
+    { "id": "config:verbosity-and-chrome-density", "category": "config", "name": "config.toml root verbosity (normal|concise|lean) & chrome_density (comfortable|quiet)", "upstreamRef": "crates/config/src/project_config.rs" },
+    { "id": "ui:quiet-chrome-density-footer", "category": "ui", "name": "Quiet footer chrome_density rendering in TUI frontend", "upstreamRef": "crates/config/src/settings_schema.rs" }
   ]
 }

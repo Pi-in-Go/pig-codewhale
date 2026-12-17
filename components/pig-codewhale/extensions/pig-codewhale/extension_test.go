@@ -276,3 +276,57 @@ func TestBidirectionalSessionDiscoveryAndWriteBack(t *testing.T) {
 		t.Fatalf("unexpected transcript after write-back: %+v", msgs)
 	}
 }
+
+func TestCodeWhaleV0105ConfigFleetCoordinationAndResolvedRouteReceipt(t *testing.T) {
+	cwHome := t.TempDir()
+	cwd := t.TempDir()
+	t.Setenv("CODEWHALE_HOME", cwHome)
+
+	if err := os.WriteFile(filepath.Join(cwHome, "config.toml"), []byte("verbosity = \"lean\"\nchrome_density = \"quiet\"\nactive_role = \"reviewer\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := LoadCodeWhaleConfig(cwd, cwHome, false)
+	if cfg.Verbosity != "lean" || cfg.ChromeDensity != "quiet" || cfg.ActiveRole != "reviewer" {
+		t.Fatalf("unexpected v0.10.5 config fields: %+v", cfg)
+	}
+
+	rt := newCodeWhaleRuntime()
+	rt.cfg = cfg
+	reply, _, changed := rt.applyFleetCommand("on")
+	if !changed || !strings.Contains(reply, "ON") || !rt.snapshotState().FleetCoordination {
+		t.Fatalf("expected /fleet on to enable coordination, got changed=%v reply=%q state=%+v", changed, reply, rt.snapshotState())
+	}
+	reply, task, changed := rt.applyFleetCommand("review auth flow")
+	if !changed || task != "review auth flow" || !strings.Contains(reply, "review auth flow") {
+		t.Fatalf("expected /fleet <task> coordination, got changed=%v task=%q reply=%q", changed, task, reply)
+	}
+	if !strings.Contains(rt.buildPromptSection(), "Fleet coordination mode is ACTIVE") || !strings.Contains(rt.buildPromptSection(), "verbosity preference: lean") {
+		t.Fatalf("prompt section missing coordination/verbosity hints: %q", rt.buildPromptSection())
+	}
+	reply, _, changed = rt.applyFleetCommand("off")
+	if !changed || rt.snapshotState().FleetCoordination || !strings.Contains(reply, "OFF") {
+		t.Fatalf("expected /fleet off to exit coordination, got changed=%v reply=%q", changed, reply)
+	}
+
+	rec, err := AppendReceipt(cwd, TurnReceipt{
+		Timestamp: "2026-12-13T00:00:00Z",
+		Mode:      ModeAcceptEdits,
+		FleetRole: "reviewer",
+		Model:     "claude-sonnet-4-5",
+		ResolvedRoute: &ReceiptResolvedRoute{
+			Role:         "reviewer",
+			Model:        "claude-sonnet-4-5",
+			Coordination: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("AppendReceipt failed: %v", err)
+	}
+	if !strings.Contains(FormatReceiptSummary(rec), "Resolved route: role=reviewer model=claude-sonnet-4-5 coordination=true") {
+		t.Fatalf("unexpected receipt summary:\n%s", FormatReceiptSummary(rec))
+	}
+	vr, err := VerifyReceipts(cwd)
+	if err != nil || !vr.Valid || vr.Count != 1 {
+		t.Fatalf("VerifyReceipts failed: vr=%+v err=%v", vr, err)
+	}
+}
