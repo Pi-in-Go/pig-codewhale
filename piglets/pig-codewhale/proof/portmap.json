@@ -72,6 +72,29 @@
       "code": [{ "file": "piglets/pig-codewhale/frontend/frontend.go", "symbol": "Frontend" }],
       "unitTests": [{ "file": "piglets/pig-codewhale/frontend/frontend_test.go", "symbol": "TestFrontendStateExtractionAndNoColorCompliance" }],
       "proofCases": ["pty/codewhale-d91-startup-and-resize"]
+    },
+    {
+      "id": "command:fleet-coordination",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension.go", "symbol": "cmdFleet" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestCodeWhaleV0105ConfigFleetCoordinationAndResolvedRouteReceipt" }]
+    },
+    {
+      "id": "receipt:resolved-route",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/receipts.go", "symbol": "AppendReceipt" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestCodeWhaleV0105ConfigFleetCoordinationAndResolvedRouteReceipt" }]
+    },
+    {
+      "id": "config:verbosity-and-chrome-density",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/fleet.go", "symbol": "LoadCodeWhaleConfig" }],
+      "unitTests": [{ "file": "components/pig-codewhale/extensions/pig-codewhale/extension_test.go", "symbol": "TestCodeWhaleV0105ConfigFleetCoordinationAndResolvedRouteReceipt" }]
+    },
+    {
+      "id": "ui:quiet-chrome-density-footer",
+      "status": "GAP",
+      "why": "Blocked on #206 (piglets/pig-codewhale/frontend/ freeze): quiet footer chrome_density rendering in TUI frontend."
     }
   ]
 }

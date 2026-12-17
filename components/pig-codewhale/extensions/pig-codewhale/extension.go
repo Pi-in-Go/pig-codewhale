@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -27,20 +27,23 @@ const (
 // CodeWhaleState is the JSON snapshot published via
 // ctx.SetStatus("codewhale", "codewhale-state:"+json) to the pig-codewhale D91 frontend.
 type CodeWhaleState struct {
-	Version       string            `json:"version"`
-	Mode          PermissionMode    `json:"mode"`
-	ModeLabel     string            `json:"modeLabel"`
-	FleetRole     string            `json:"fleetRole"`
-	FleetRoles    map[string]string `json:"fleetRoles,omitempty"`
-	Model         string            `json:"model"`
-	Cwd           string            `json:"cwd"`
-	GitBranch     string            `json:"gitBranch"`
-	GitDirty      bool              `json:"gitDirty"`
-	ReceiptCount  int               `json:"receiptCount"`
-	SnapshotCount int               `json:"snapshotCount"`
-	LinkedSession string            `json:"linkedSession,omitempty"`
-	Sessions      []SessionSummary  `json:"sessions,omitempty"`
-	Warnings      []string          `json:"warnings,omitempty"`
+	Version           string            `json:"version"`
+	Mode              PermissionMode    `json:"mode"`
+	ModeLabel         string            `json:"modeLabel"`
+	FleetRole         string            `json:"fleetRole"`
+	FleetRoles        map[string]string `json:"fleetRoles,omitempty"`
+	FleetCoordination bool              `json:"fleetCoordination,omitempty"`
+	Verbosity         string            `json:"verbosity,omitempty"`
+	ChromeDensity     string            `json:"chromeDensity,omitempty"`
+	Model             string            `json:"model"`
+	Cwd               string            `json:"cwd"`
+	GitBranch         string            `json:"gitBranch"`
+	GitDirty          bool              `json:"gitDirty"`
+	ReceiptCount      int               `json:"receiptCount"`
+	SnapshotCount     int               `json:"snapshotCount"`
+	LinkedSession     string            `json:"linkedSession,omitempty"`
+	Sessions          []SessionSummary  `json:"sessions,omitempty"`
+	Warnings          []string          `json:"warnings,omitempty"`
 }
 
 type turnRecord struct {
@@ -50,6 +53,7 @@ type turnRecord struct {
 	Mode           PermissionMode
 	FleetRole      string
 	Model          string
+	Coordination   bool
 	GitHeadBefore  string
 	SnapshotTaken  bool
 	SnapshotID     string
@@ -61,9 +65,10 @@ type turnRecord struct {
 type codewhaleRuntime struct {
 	mu sync.RWMutex
 
-	cfg             CodeWhaleConfig
-	mode            PermissionMode
-	cwd             string
+	cfg               CodeWhaleConfig
+	mode              PermissionMode
+	fleetCoordination bool
+	cwd               string
 	homeDir         string
 	model           string
 	gitBranch       string
@@ -196,6 +201,7 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 			Mode:          s.mode,
 			FleetRole:     s.cfg.ActiveRole,
 			Model:         s.model,
+			Coordination:  s.fleetCoordination,
 			GitHeadBefore: head,
 		}
 		linked := s.linked
@@ -313,11 +319,16 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.mu.Unlock()
 		if tr.Active && cwd != "" {
 			rec := TurnReceipt{
-				TurnIndex:     tr.TurnIndex,
-				Timestamp:     time.Now().UTC().Format(time.RFC3339),
-				Mode:          tr.Mode,
-				FleetRole:     tr.FleetRole,
-				Model:         tr.Model,
+				TurnIndex: tr.TurnIndex,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Mode:      tr.Mode,
+				FleetRole: tr.FleetRole,
+				Model:     tr.Model,
+				ResolvedRoute: &ReceiptResolvedRoute{
+					Role:         tr.FleetRole,
+					Model:        tr.Model,
+					Coordination: tr.Coordination,
+				},
 				ToolCalls:     tr.ToolCalls,
 				FilesTouched:  tr.FilesTouched,
 				GitHeadBefore: tr.GitHeadBefore,
@@ -388,15 +399,18 @@ func (s *codewhaleRuntime) registerCommands(ext *sdk.Extension) {
 	})
 
 	ext.RegisterCommand("fleet", sdk.CommandOptions{
-		Description: "Manage multi-model fleet roles (status | use <role> | set <role> <model>)",
+		Description: "Coordinate multi-model fleet mode or manage roles (<task> | on | off | status | use <role> | set <role> <model> | help)",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
 			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "on", Label: "on", Description: "Enter Fleet coordination mode"},
+				{Value: "off", Label: "off", Description: "Exit Fleet coordination mode"},
 				{Value: "status", Label: "status", Description: "Show fleet roles and active routing"},
 				{Value: "use planner", Label: "use planner", Description: "Route turns to planner model"},
 				{Value: "use coder", Label: "use coder", Description: "Route turns to coder model"},
 				{Value: "use reviewer", Label: "use reviewer", Description: "Route turns to reviewer model"},
 				{Value: "use fast", Label: "use fast", Description: "Route turns to fast model"},
 				{Value: "set ", Label: "set <role> <model>", Description: "Assign model to a fleet role"},
+				{Value: "help", Label: "help", Description: "Show Fleet coordination usage"},
 			}), nil
 		},
 		Handler: func(ctx sdk.Context, args string) error {
@@ -483,19 +497,79 @@ func (s *codewhaleRuntime) cmdMode(ctx sdk.Context, args string) error {
 	return sendCommandOutput(ctx, fmt.Sprintf("Permissions changed to %s (%s)", ModeBadge(next), next))
 }
 
-func (s *codewhaleRuntime) cmdFleet(ctx sdk.Context, args string) error {
-	fields := strings.Fields(strings.TrimSpace(args))
+func (s *codewhaleRuntime) applyFleetCommand(args string) (reply string, coordTask string, stateChanged bool) {
+	trimmed := strings.TrimSpace(args)
+	fields := strings.Fields(trimmed)
 	if len(fields) == 0 || strings.EqualFold(fields[0], "status") {
 		s.mu.RLock()
 		active := s.cfg.ActiveRole
 		roles := maps.Clone(s.cfg.Roles)
 		sources := slices.Clone(s.cfg.ConfigSources)
+		coord := s.fleetCoordination
 		s.mu.RUnlock()
-		return sendCommandOutput(ctx, FormatFleetStatus(active, roles, sources))
+		out := FormatFleetStatus(active, roles, sources)
+		if coord {
+			out += "\nCoordination mode: ON (use /fleet off to exit)"
+		} else {
+			out += "\nCoordination mode: OFF (use /fleet on or /fleet <task>)"
+		}
+		return out, "", false
 	}
 
 	sub := strings.ToLower(fields[0])
 	switch sub {
+	case "on":
+		if len(fields) == 1 {
+			s.mu.Lock()
+			s.fleetCoordination = true
+			role := s.cfg.ActiveRole
+			s.mu.Unlock()
+			return fmt.Sprintf("Fleet coordination mode ON (active role: %s). Use /fleet off to exit.", role), "", true
+		}
+	case "off":
+		if len(fields) == 1 {
+			s.mu.Lock()
+			s.fleetCoordination = false
+			s.mu.Unlock()
+			return "Fleet coordination mode OFF.", "", true
+		}
+	case "help", "?":
+		if len(fields) == 1 {
+			return "Usage: /fleet [<task>|on|off|status|use <role>|set <role> <model>|help]", "", false
+		}
+	}
+
+	// Treat any other non-verb phrase as /fleet <task> coordination request.
+	s.mu.Lock()
+	s.fleetCoordination = true
+	role := s.cfg.ActiveRole
+	s.mu.Unlock()
+	return fmt.Sprintf("Fleet coordination mode ON (role: %s) — starting task: %s", role, trimmed), trimmed, true
+}
+
+func (s *codewhaleRuntime) cmdFleet(ctx sdk.Context, args string) error {
+	trimmed := strings.TrimSpace(args)
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		reply, _, _ := s.applyFleetCommand("")
+		return sendCommandOutput(ctx, reply)
+	}
+
+	sub := strings.ToLower(fields[0])
+	switch sub {
+	case "status":
+		if len(fields) == 1 {
+			reply, _, _ := s.applyFleetCommand("status")
+			return sendCommandOutput(ctx, reply)
+		}
+	case "on", "off", "help", "?":
+		if len(fields) == 1 {
+			reply, _, changed := s.applyFleetCommand(trimmed)
+			if changed {
+				s.publishState(ctx)
+			}
+			return sendCommandOutput(ctx, reply)
+		}
 	case "use":
 		if len(fields) < 2 {
 			return sendCommandOutput(ctx, "Usage: /fleet use <planner|coder|reviewer|fast>")
@@ -554,9 +628,17 @@ func (s *codewhaleRuntime) cmdFleet(ctx sdk.Context, args string) error {
 		}
 		s.publishState(ctx)
 		return sendCommandOutput(ctx, fmt.Sprintf("Fleet role %s set to %s (saved to .codewhale/fleets.json)", role, model))
-	default:
-		return sendCommandOutput(ctx, "Usage: /fleet [status | use <role> | set <role> <model>]")
 	}
+
+	reply, task, changed := s.applyFleetCommand(trimmed)
+	if changed {
+		s.publishState(ctx)
+	}
+	if task != "" {
+		_ = ctx.SendMessage(outputCustomType, reply, true, sdk.SendMessageOptions{TriggerTurn: sdk.Bool(true)})
+		return nil
+	}
+	return sendCommandOutput(ctx, reply)
 }
 
 func (s *codewhaleRuntime) cmdReceipts(ctx sdk.Context, args string) error {
@@ -771,7 +853,7 @@ func (s *codewhaleRuntime) cmdHelp(ctx sdk.Context) error {
 	help := strings.Join([]string{
 		"PiG-CodeWhale Slash Commands:",
 		"  /mode [ask|accept-edits|plan|auto-review|full-access|cycle]  Set or cycle 5-mode permission posture (Shift+Tab)",
-		"  /fleet [status|use <role>|set <role> <model>]                Inspect or route multi-model fleet roles",
+		"  /fleet [<task>|on|off|status|use <role>|set <role> <model>|help]  Coordinate Fleet or route roles",
 		"  /receipts [verify|last|clear]                                Inspect or verify SHA-256 turn receipts",
 		"  /snapshot [label|list]                                       Create or list workspace snapshots",
 		"  /undo                                                        Restore latest pre-turn workspace snapshot",
@@ -795,12 +877,15 @@ func (s *codewhaleRuntime) snapshotState() CodeWhaleState {
 		linkedID = s.linked.CodeWhaleID
 	}
 	return CodeWhaleState{
-		Version:       codewhaleVersion,
-		Mode:          s.mode,
-		ModeLabel:     ModeLabel(s.mode),
-		FleetRole:     s.cfg.ActiveRole,
-		FleetRoles:    maps.Clone(s.cfg.Roles),
-		Model:         s.model,
+		Version:           codewhaleVersion,
+		Mode:              s.mode,
+		ModeLabel:         ModeLabel(s.mode),
+		FleetRole:         s.cfg.ActiveRole,
+		FleetRoles:        maps.Clone(s.cfg.Roles),
+		FleetCoordination: s.fleetCoordination,
+		Verbosity:         s.cfg.Verbosity,
+		ChromeDensity:     s.cfg.ChromeDensity,
+		Model:             s.model,
 		Cwd:           s.cwd,
 		GitBranch:     s.gitBranch,
 		GitDirty:      s.gitDirty,
@@ -837,6 +922,12 @@ func (s *codewhaleRuntime) buildPromptSection() string {
 		if _, ok := st.FleetRoles[st.FleetRole]; ok {
 			fmt.Fprintf(&b, "Active multi-model fleet role: %s.\n", st.FleetRole)
 		}
+	}
+	if st.FleetCoordination {
+		b.WriteString("Fleet coordination mode is ACTIVE for this conversation.\n")
+	}
+	if st.Verbosity != "" && st.Verbosity != "normal" {
+		fmt.Fprintf(&b, "Response verbosity preference: %s.\n", st.Verbosity)
 	}
 	return strings.TrimSpace(b.String())
 }

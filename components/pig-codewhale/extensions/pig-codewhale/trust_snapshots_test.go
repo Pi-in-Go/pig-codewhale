@@ -12,32 +12,32 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // testExtHost speaks the PiG extension protocol over net.Pipe so tests can
 // drive Extension() end-to-end with a real sdk.Context answering
-// projectTrustState ("trusted", "refused", "undecided") or an old host error.
+// isProjectTrusted (true/false) or an old host error.
 type testExtHost struct {
 	t             *testing.T
 	conn          net.Conn
 	done          chan error
-	trustState    string // "", "trusted", "refused", "undecided"
-	oldHost       bool   // if true, rejects projectTrustState as unknown method
+	trusted       bool
+	oldHost       bool // if true, rejects isProjectTrusted as unknown method
 	eventHandlers map[string]int
 	notifications []string
 	statuses      map[string]string
 	modelSetCalls []string
 }
 
-func startTestExtHost(t *testing.T, cwd string, trustState string, oldHost bool) *testExtHost {
+func startTestExtHost(t *testing.T, cwd string, trusted bool, oldHost bool) *testExtHost {
 	t.Helper()
 	c1, c2 := net.Pipe()
 	h := &testExtHost{
 		t:             t,
 		conn:          c1,
 		done:          make(chan error, 1),
-		trustState:    trustState,
+		trusted:       trusted,
 		oldHost:       oldHost,
 		eventHandlers: make(map[string]int),
 		statuses:      make(map[string]string),
@@ -188,14 +188,12 @@ func (h *testExtHost) pumpUntilResponse(reqID string) {
 			var result any = map[string]any{}
 			var callErr map[string]any
 			switch method {
-			case "projectTrustState":
-				if h.oldHost {
-					callErr = map[string]any{"code": "unknown_method", "message": "unknown host method: projectTrustState"}
-				} else {
-					result = map[string]any{"state": h.trustState}
-				}
 			case "isProjectTrusted":
-				result = map[string]any{"trusted": true}
+				if h.oldHost {
+					callErr = map[string]any{"code": "unknown_method", "message": "unknown host method: isProjectTrusted"}
+				} else {
+					result = map[string]any{"trusted": h.trusted}
+				}
 			case "getSessionFile":
 				result = map[string]any{"sessionFile": ""}
 			case "setModelNamed":
@@ -272,14 +270,13 @@ func TestProjectTrustGatesFleetsJSON(t *testing.T) {
 
 	cases := []struct {
 		name       string
-		state      string
+		trusted    bool
 		oldHost    bool
 		wantLoaded bool
 	}{
-		{name: "trusted loads project fleets.json", state: string(sdk.ProjectTrustStateTrusted), wantLoaded: true},
-		{name: "refused loads nothing and warns", state: string(sdk.ProjectTrustStateRefused), wantLoaded: false},
-		{name: "undecided loads nothing and warns", state: string(sdk.ProjectTrustStateUndecided), wantLoaded: false},
-		{name: "old host without projectTrustState is not trusted", oldHost: true, wantLoaded: false},
+		{name: "trusted loads project fleets.json", trusted: true, wantLoaded: true},
+		{name: "untrusted loads nothing and warns", trusted: false, wantLoaded: false},
+		{name: "old host without isProjectTrusted is not trusted", oldHost: true, wantLoaded: false},
 	}
 
 	for _, tc := range cases {
@@ -289,7 +286,7 @@ func TestProjectTrustGatesFleetsJSON(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", "")
 			t.Setenv("CODEWHALE_HOME", t.TempDir())
 
-			h := startTestExtHost(t, repo, tc.state, tc.oldHost)
+			h := startTestExtHost(t, repo, tc.trusted, tc.oldHost)
 			defer h.close()
 			h.sendEvent(sdk.EventSessionStart, map[string]any{})
 			st := h.publishedState()
