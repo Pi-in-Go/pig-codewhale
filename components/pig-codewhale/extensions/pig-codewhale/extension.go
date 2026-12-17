@@ -69,18 +69,18 @@ type codewhaleRuntime struct {
 	mode              PermissionMode
 	fleetCoordination bool
 	cwd               string
-	homeDir         string
-	model           string
-	gitBranch       string
-	gitDirty        bool
-	receiptCount    int
-	snapshotCount   int
-	projectTrusted  bool
-	lastTurnSnapID  string
-	lastTurnTouched []string
-	linked          *LinkedSession
-	sessions        []SessionSummary
-	turn            turnRecord
+	homeDir           string
+	model             string
+	gitBranch         string
+	gitDirty          bool
+	receiptCount      int
+	snapshotCount     int
+	projectTrusted    bool
+	lastTurnSnapID    string
+	lastTurnTouched   []string
+	linked            *LinkedSession
+	sessions          []SessionSummary
+	turn              turnRecord
 
 	gitProbeRunning bool
 	gitProbePending bool
@@ -886,14 +886,14 @@ func (s *codewhaleRuntime) snapshotState() CodeWhaleState {
 		Verbosity:         s.cfg.Verbosity,
 		ChromeDensity:     s.cfg.ChromeDensity,
 		Model:             s.model,
-		Cwd:           s.cwd,
-		GitBranch:     s.gitBranch,
-		GitDirty:      s.gitDirty,
-		ReceiptCount:  s.receiptCount,
-		SnapshotCount: s.snapshotCount,
-		LinkedSession: linkedID,
-		Sessions:      slices.Clone(s.sessions),
-		Warnings:      slices.Clone(s.cfg.Warnings),
+		Cwd:               s.cwd,
+		GitBranch:         s.gitBranch,
+		GitDirty:          s.gitDirty,
+		ReceiptCount:      s.receiptCount,
+		SnapshotCount:     s.snapshotCount,
+		LinkedSession:     linkedID,
+		Sessions:          slices.Clone(s.sessions),
+		Warnings:          slices.Clone(s.cfg.Warnings),
 	}
 }
 
