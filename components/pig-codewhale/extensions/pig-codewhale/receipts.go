@@ -6,19 +6,67 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 )
 
+// ReceiptReviewerUsage records the token usage reported by an Auto-Review
+// decision model. Complete is false when the provider omitted usage or usage
+// could not be settled.
+type ReceiptReviewerUsage struct {
+	InputTokens  int  `json:"inputTokens"`
+	OutputTokens int  `json:"outputTokens"`
+	Complete     bool `json:"complete"`
+}
+
+// ReceiptReview records Auto-Review evidence for a tool call. The text
+// reviewer leaves these fields empty; `[auto_review.decision]` fills the
+// reviewer kind, model, confidence and usage.
+type ReceiptReview struct {
+	Kind            string                `json:"kind,omitempty"` // "text" | "decision"
+	Model           string                `json:"model,omitempty"`
+	Confidence      *float64              `json:"confidence,omitempty"`
+	Usage           *ReceiptReviewerUsage `json:"usage,omitempty"`
+	ProviderCostUSD string                `json:"providerCostUsd,omitempty"`
+}
+
 // ReceiptToolCall records one tool call inside a verifiable turn receipt.
 type ReceiptToolCall struct {
-	Name      string `json:"name"`
-	Summary   string `json:"summary,omitempty"`
-	Decision  string `json:"decision"`
-	ReviewTag string `json:"reviewTag,omitempty"`
-	Blocked   bool   `json:"blocked,omitempty"`
+	Name      string         `json:"name"`
+	Summary   string         `json:"summary,omitempty"`
+	Decision  string         `json:"decision"`
+	ReviewTag string         `json:"reviewTag,omitempty"`
+	Review    *ReceiptReview `json:"review,omitempty"`
+	Blocked   bool           `json:"blocked,omitempty"`
+}
+
+// NewDecisionReviewEvidence builds receipt evidence for an Auto-Review
+// decision-model answer. A nil or out-of-range confidence fails closed: the
+// returned evidence keeps no confidence value and Valid reports false.
+func NewDecisionReviewEvidence(model string, confidence *float64, usage *ReceiptReviewerUsage) (ReceiptReview, bool) {
+	review := ReceiptReview{
+		Kind:  "decision",
+		Model: strings.TrimSpace(model),
+		Usage: usage,
+	}
+	if confidence != nil && !math.IsNaN(*confidence) && !math.IsInf(*confidence, 0) && *confidence >= 0 && *confidence <= 1 {
+		c := *confidence
+		review.Confidence = &c
+		return review, true
+	}
+	return review, false
+}
+
+// ApplyReviewEvidence attaches Auto-Review evidence to a receipt tool call.
+func (tc *ReceiptToolCall) ApplyReviewEvidence(review ReceiptReview) {
+	if tc == nil {
+		return
+	}
+	cp := review
+	tc.Review = &cp
 }
 
 // ReceiptResolvedRoute records the effective model & fleet route resolved for a turn.
@@ -220,13 +268,48 @@ func FormatReceiptSummary(r TurnReceipt) string {
 				status += " [" + tc.ReviewTag + "]"
 			}
 			if tc.Summary != "" {
-				fmt.Fprintf(&b, "    %d. %s (%s) — %s\n", i+1, tc.Name, status, tc.Summary)
+				fmt.Fprintf(&b, "    %d. %s (%s) — %s", i+1, tc.Name, status, tc.Summary)
 			} else {
-				fmt.Fprintf(&b, "    %d. %s (%s)\n", i+1, tc.Name, status)
+				fmt.Fprintf(&b, "    %d. %s (%s)", i+1, tc.Name, status)
 			}
+			if tc.Review != nil {
+				evidence := FormatReceiptReview(tc.Review)
+				if evidence != "" {
+					fmt.Fprintf(&b, " [%s]", evidence)
+				}
+			}
+			b.WriteByte('\n')
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// FormatReceiptReview renders Auto-Review evidence for a receipt summary.
+func FormatReceiptReview(r *ReceiptReview) string {
+	if r == nil {
+		return ""
+	}
+	var parts []string
+	if r.Kind != "" {
+		parts = append(parts, "reviewer="+r.Kind)
+	}
+	if r.Model != "" {
+		parts = append(parts, "model="+r.Model)
+	}
+	if r.Confidence != nil {
+		parts = append(parts, fmt.Sprintf("confidence=%.2f", *r.Confidence))
+	}
+	if r.Usage != nil {
+		complete := ""
+		if !r.Usage.Complete {
+			complete = ",complete=false"
+		}
+		parts = append(parts, fmt.Sprintf("usage=%d/%d%s", r.Usage.InputTokens, r.Usage.OutputTokens, complete))
+	}
+	if r.ProviderCostUSD != "" {
+		parts = append(parts, "cost=$"+r.ProviderCostUSD)
+	}
+	return strings.Join(parts, " ")
 }
 
 func shortHash(h string) string {

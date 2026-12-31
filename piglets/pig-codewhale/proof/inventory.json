@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "upstream": {
     "name": "codewhale-hq/Codewhale",
-    "version": "v0.10.5",
+    "version": "v0.10.6",
     "repoUrl": "https://github.com/codewhale-hq/Codewhale",
-    "commit": "fbfb04730783a5ba2242b3307939c3cda58a951e"
+    "commit": "145663f17eb86baa111e24a3673132b599d014e5"
   },
   "items": [
     { "id": "policy:5-mode-posture", "category": "permission", "name": "5-mode permission posture (Ask/Accept Edits/Plan/Auto-Review/Full Access)", "upstreamRef": "docs/MODES.md" },
@@ -21,6 +21,10 @@
     { "id": "command:fleet-coordination", "category": "command", "name": "/fleet on|off|<task>|help coordination mode", "upstreamRef": "crates/commands/src/fleet_lane/fleet.rs" },
     { "id": "receipt:resolved-route", "category": "command", "name": "TurnReceipt resolvedRoute (role, model, coordination) tracking", "upstreamRef": "crates/app-server/src/runtime_api.rs" },
     { "id": "config:verbosity-and-chrome-density", "category": "config", "name": "config.toml root verbosity (normal|concise|lean) & chrome_density (comfortable|quiet)", "upstreamRef": "crates/config/src/project_config.rs" },
+    { "id": "command:role", "category": "command", "name": "/role (session role resolution, persistence and guidance)", "upstreamRef": "docs/SESSION_ROLES.md" },
+    { "id": "config:auto-review-decision", "category": "config", "name": "[auto_review.decision] guardian config and receipt confidence/usage", "upstreamRef": "crates/runtime/src/config/auto_review_decision.rs" },
+    { "id": "config:retired-config-tables", "category": "config", "name": "[fleet.roles] ignored warning and retired [cloud_facts] registry rejection", "upstreamRef": "crates/cli/src/config_warnings.rs" },
+    { "id": "policy:auto-review-mcp-check", "category": "permission", "name": "Auto-Review checks unverified MCP tools even when declared read-only", "upstreamRef": "crates/engine/src/core/engine/tool_preparation.rs" },
     { "id": "ui:quiet-chrome-density-footer", "category": "ui", "name": "Quiet footer chrome_density rendering in TUI frontend", "upstreamRef": "crates/config/src/settings_schema.rs" }
   ]
 }

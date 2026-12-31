@@ -42,6 +42,7 @@ type CodeWhaleState struct {
 	ReceiptCount      int               `json:"receiptCount"`
 	SnapshotCount     int               `json:"snapshotCount"`
 	LinkedSession     string            `json:"linkedSession,omitempty"`
+	SessionRole       *SessionRole      `json:"sessionRole,omitempty"`
 	Sessions          []SessionSummary  `json:"sessions,omitempty"`
 	Warnings          []string          `json:"warnings,omitempty"`
 }
@@ -81,6 +82,9 @@ type codewhaleRuntime struct {
 	linked            *LinkedSession
 	sessions          []SessionSummary
 	turn              turnRecord
+	role              *SessionRole
+	roleLocked        bool
+	restorePoint      *SnapshotManifest
 
 	gitProbeRunning bool
 	gitProbePending bool
@@ -149,6 +153,12 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 
 		receipts, _ := LoadReceipts(cwd)
 		snaps, _ := ListSnapshotsInStore(cwd, ResolvePigAgentDir(home))
+		var sessionRole *SessionRole
+		if sf := sessionFileFromContext(ctx); sf != "" {
+			if loaded, err := LoadSessionRole(sf); err == nil && loaded != nil {
+				sessionRole = loaded
+			}
+		}
 
 		s.mu.Lock()
 		s.cfg = cfg
@@ -159,6 +169,9 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.model = model
 		s.receiptCount = len(receipts)
 		s.snapshotCount = len(snaps)
+		s.role = sessionRole
+		s.roleLocked = len(receipts) > 0
+		s.restorePoint = nil
 		s.shutdown = false
 		s.mu.Unlock()
 
@@ -194,6 +207,9 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		if hostModel := strings.TrimSpace(ctx.Model()); hostModel != "" {
 			s.model = hostModel
 		}
+		// A session role is fixed after its first message.
+		s.roleLocked = true
+		s.restorePoint = nil
 		s.turn = turnRecord{
 			Active:        true,
 			TurnIndex:     nextIdx,
@@ -230,14 +246,17 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.mu.RLock()
 		mode := s.mode
 		cwd := s.cwd
+		decisionModel := s.cfg.AutoReviewDecision.Model
 		s.mu.RUnlock()
 		if cwd == "" {
 			cwd = ctx.Cwd()
 		}
 
-		verdict := EvaluateToolCall(mode, toolName, input)
+		hints := extractToolCallHints(data)
+		verdict := EvaluateToolCallWithHints(mode, toolName, input, hints)
 		summary := summarizeToolInput(toolName, input)
 		touched := ExtractTouchedPaths(toolName, input)
+		review := extractReceiptReview(data, mode, decisionModel)
 
 		switch verdict.Decision {
 		case DecisionDeny:
@@ -288,18 +307,23 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 			}
 		}
 
-		// Before the first mutating tool in a turn, automatically capture a workspace snapshot for /undo.
+		// Before each mutating tool call, reuse an unchanged restore point or
+		// take a fresh snapshot when the workspace changed externally.
 		if verdict.Mutating && cwd != "" {
 			s.ensurePreTurnSnapshot(cwd)
 		}
 
-		s.recordToolCall(ReceiptToolCall{
+		tc := ReceiptToolCall{
 			Name:      toolName,
 			Summary:   summary,
 			Decision:  string(verdict.Decision),
 			ReviewTag: verdict.ReviewTag,
 			Blocked:   false,
-		}, touched)
+		}
+		if review != nil {
+			tc.ApplyReviewEvidence(*review)
+		}
+		s.recordToolCall(tc, touched)
 
 		return nil, nil
 	})
@@ -450,6 +474,10 @@ func (s *codewhaleRuntime) registerCommands(ext *sdk.Extension) {
 
 	ext.Command("takeover", "Take over a CodeWhale session with append-only write-back (/takeover <id|unlink>)", func(ctx sdk.Context, args string) error {
 		return s.cmdTakeover(ctx, args)
+	})
+
+	ext.Command("role", "Show or set the conversation role (/role [<id>])", func(ctx sdk.Context, args string) error {
+		return s.cmdRole(ctx, args)
 	})
 
 	ext.Command("status", "Show CodeWhale posture, fleet, receipts, snapshots, and session status", func(ctx sdk.Context, _ string) error {
@@ -746,7 +774,18 @@ func (s *codewhaleRuntime) cmdRestore(ctx sdk.Context, args string) error {
 	if s.lastTurnSnapID != "" && (id == "" || id == "last" || id == "latest" || id == s.lastTurnSnapID || strings.HasPrefix(s.lastTurnSnapID, id)) {
 		createdAfter = slices.Clone(s.lastTurnTouched)
 	}
+	lastTurnSnapID := s.lastTurnSnapID
 	s.mu.RUnlock()
+
+	if id == "" || id == "last" || id == "latest" {
+		snaps, _ := ListSnapshotsInStore(cwd, agentDir)
+		if lastTurnSnapID == "" {
+			if len(snaps) == 0 {
+				return sendCommandOutput(ctx, "Nothing to undo: no recorded file edits yet. The next mutating tool call records a restore point automatically.")
+			}
+			return sendCommandOutput(ctx, "Nothing to undo: no recorded file edits for this turn. Use /restore <id> to restore a workspace snapshot, or continue with a mutating tool call.")
+		}
+	}
 
 	m, restored, removed, err := RestoreSnapshotFromStore(cwd, agentDir, id, createdAfter...)
 	if err != nil {
@@ -826,6 +865,66 @@ func (s *codewhaleRuntime) cmdTakeover(ctx sdk.Context, args string) error {
 	return sendCommandOutput(ctx, fmt.Sprintf("Selected PiG session %s (%s).", target.ID, target.Path))
 }
 
+// applyRoleCommand reports or installs the conversation-scoped role. A role is
+// resolved before the first message and fixed afterwards; it is guidance only
+// and never changes permissions.
+func (s *codewhaleRuntime) applyRoleCommand(args, sessionPath string) (string, error) {
+	arg := strings.TrimSpace(args)
+	s.mu.RLock()
+	role := s.role
+	locked := s.roleLocked
+	s.mu.RUnlock()
+
+	if arg == "" {
+		if role == nil {
+			return "No session role set. Use /role <id> to choose one before the first message.", nil
+		}
+		source := role.sourceLabel()
+		if strings.TrimSpace(role.SourcePath) != "" {
+			source = role.SourcePath
+		}
+		return fmt.Sprintf("Session role: %s (%s) · %s", role.Name(), role.ID, source), nil
+	}
+
+	if locked {
+		return "", fmt.Errorf("session role is fixed after the first message; start a new conversation with /new --role %s", arg)
+	}
+	s.mu.RLock()
+	cwd := s.cwd
+	home := s.homeDir
+	linked := s.linked
+	s.mu.RUnlock()
+	resolved, err := ResolveSessionRole(cwd, home, arg)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.role = &resolved
+	s.mu.Unlock()
+	if strings.TrimSpace(sessionPath) != "" {
+		if err := SaveSessionRole(sessionPath, &resolved); err != nil {
+			return fmt.Sprintf("Session role set to %s (%s) in memory, but failed to save it with the session: %v", resolved.Name(), resolved.ID, err), nil
+		}
+	}
+	if linked != nil && linked.CodeWhalePath != "" && linked.CodeWhalePath != sessionPath {
+		_ = SaveSessionRole(linked.CodeWhalePath, &resolved)
+	}
+	source := resolved.sourceLabel()
+	if strings.TrimSpace(resolved.SourcePath) != "" {
+		source = resolved.SourcePath
+	}
+	return fmt.Sprintf("Session role set to %s (%s) · %s", resolved.Name(), resolved.ID, source), nil
+}
+
+func (s *codewhaleRuntime) cmdRole(ctx sdk.Context, args string) error {
+	msg, err := s.applyRoleCommand(args, sessionFileFromContext(ctx))
+	if err != nil {
+		return sendCommandOutput(ctx, err.Error())
+	}
+	s.publishState(ctx)
+	return sendCommandOutput(ctx, msg)
+}
+
 func (s *codewhaleRuntime) cmdStatus(ctx sdk.Context) error {
 	st := s.snapshotState()
 	var b strings.Builder
@@ -846,6 +945,9 @@ func (s *codewhaleRuntime) cmdStatus(ctx sdk.Context) error {
 	if st.LinkedSession != "" {
 		fmt.Fprintf(&b, "  Takeover:  linked to %s (append-only write-back)\n", st.LinkedSession)
 	}
+	if st.SessionRole != nil {
+		fmt.Fprintf(&b, "  Role:      %s (%s)\n", st.SessionRole.Name(), st.SessionRole.ID)
+	}
 	return sendCommandOutput(ctx, strings.TrimRight(b.String(), "\n"))
 }
 
@@ -860,6 +962,7 @@ func (s *codewhaleRuntime) cmdHelp(ctx sdk.Context) error {
 		"  /restore <id>                                                Restore workspace to a specific snapshot",
 		"  /sessions                                                    List discovered CodeWhale and PiG sessions",
 		"  /takeover <id|unlink>                                        Take over a CodeWhale session with write-back",
+		"  /role [<id>]                                                 Show or set the conversation role before the first message",
 		"  /status                                                      Show posture, fleet, receipts, and workspace status",
 		"  /help                                                        Show this command reference",
 	}, "\n")
@@ -875,6 +978,11 @@ func (s *codewhaleRuntime) snapshotState() CodeWhaleState {
 	linkedID := ""
 	if s.linked != nil {
 		linkedID = s.linked.CodeWhaleID
+	}
+	var roleCopy *SessionRole
+	if s.role != nil {
+		cp := *s.role
+		roleCopy = &cp
 	}
 	return CodeWhaleState{
 		Version:           codewhaleVersion,
@@ -892,6 +1000,7 @@ func (s *codewhaleRuntime) snapshotState() CodeWhaleState {
 		ReceiptCount:      s.receiptCount,
 		SnapshotCount:     s.snapshotCount,
 		LinkedSession:     linkedID,
+		SessionRole:       roleCopy,
 		Sessions:          slices.Clone(s.sessions),
 		Warnings:          slices.Clone(s.cfg.Warnings),
 	}
@@ -929,6 +1038,10 @@ func (s *codewhaleRuntime) buildPromptSection() string {
 	if st.Verbosity != "" && st.Verbosity != "normal" {
 		fmt.Fprintf(&b, "Response verbosity preference: %s.\n", st.Verbosity)
 	}
+	if st.SessionRole != nil {
+		b.WriteString("\n\n")
+		b.WriteString(st.SessionRole.Guidance())
+	}
 	return strings.TrimSpace(b.String())
 }
 
@@ -965,27 +1078,31 @@ func (s *codewhaleRuntime) recordToolCall(tc ReceiptToolCall, touched []string) 
 }
 
 func (s *codewhaleRuntime) ensurePreTurnSnapshot(cwd string) {
-	s.mu.Lock()
-	if s.turn.SnapshotTaken {
-		s.mu.Unlock()
-		return
-	}
-	s.turn.SnapshotTaken = true
+	s.mu.RLock()
+	prev := s.restorePoint
 	turnIdx := s.turn.TurnIndex
 	head := s.turn.GitHeadBefore
 	home := s.homeDir
-	s.mu.Unlock()
+	s.mu.RUnlock()
 
-	agentDir := ResolvePigAgentDir(home)
-	if m, err := CreateSnapshotInStore(cwd, agentDir, fmt.Sprintf("pre-turn-%d", turnIdx), head); err == nil {
-		snaps, _ := ListSnapshotsInStore(cwd, agentDir)
-		s.mu.Lock()
-		s.snapshotCount = len(snaps)
-		if s.turn.Active && s.turn.TurnIndex == turnIdx {
-			s.turn.SnapshotID = m.ID
-		}
-		s.mu.Unlock()
+	label := fmt.Sprintf("pre-turn-%d", turnIdx)
+	if prev != nil {
+		label = fmt.Sprintf("pre-tool-%d", turnIdx)
 	}
+	agentDir := ResolvePigAgentDir(home)
+	m, _, err := EnsureRestorePointInStore(cwd, agentDir, label, head, prev)
+	if err != nil {
+		return
+	}
+	snaps, _ := ListSnapshotsInStore(cwd, agentDir)
+	s.mu.Lock()
+	s.restorePoint = &m
+	s.snapshotCount = len(snaps)
+	if s.turn.Active && s.turn.TurnIndex == turnIdx {
+		s.turn.SnapshotID = m.ID
+		s.turn.SnapshotTaken = true
+	}
+	s.mu.Unlock()
 }
 
 func (s *codewhaleRuntime) refreshSessions(ctx sdk.Context) {
@@ -1132,6 +1249,96 @@ func sendCommandOutput(ctx sdk.Context, text string) error {
 	}
 	_ = ctx.SendMessage(outputCustomType, text, true, sdk.SendMessageOptions{TriggerTurn: sdk.Bool(false)})
 	return nil
+}
+
+func extractToolCallHints(data map[string]any) ToolCallHints {
+	var hints ToolCallHints
+	if data == nil {
+		return hints
+	}
+	readBool := func(m map[string]any, key string) (bool, bool) {
+		if m == nil {
+			return false, false
+		}
+		b, ok := m[key].(bool)
+		return b, ok
+	}
+	annotations, _ := data["annotations"].(map[string]any)
+	if annotations == nil {
+		annotations, _ = data["toolAnnotations"].(map[string]any)
+	}
+	if b, ok := readBool(annotations, "readOnlyHint"); ok {
+		hints.ReadOnlyHint = b
+	}
+	if b, ok := readBool(annotations, "destructiveHint"); ok {
+		hints.DestructiveHint = b
+	}
+	if b, ok := readBool(data, "readOnlyHint"); ok {
+		hints.ReadOnlyHint = b
+	}
+	if b, ok := readBool(data, "destructiveHint"); ok {
+		hints.DestructiveHint = b
+	}
+	if b, ok := readBool(data, "trustedReadOnly"); ok {
+		hints.Trusted = b
+	}
+	return hints
+}
+
+func extractReceiptReview(data map[string]any, mode PermissionMode, decisionModel string) *ReceiptReview {
+	if mode != ModeAutoReview || data == nil {
+		return nil
+	}
+	kind := stringParam(data, "reviewKind")
+	model := stringParam(data, "reviewModel")
+	if model == "" {
+		model = strings.TrimSpace(decisionModel)
+	}
+	confidence, hasConfidence := numericParam(data, "reviewConfidence")
+	inputTokens, hasInput := numericParam(data, "reviewInputTokens")
+	outputTokens, hasOutput := numericParam(data, "reviewOutputTokens")
+	complete, hasComplete := data["reviewUsageComplete"].(bool)
+	if kind == "" && !hasConfidence && !hasInput && !hasOutput && !hasComplete && stringParam(data, "reviewModel") == "" {
+		return nil
+	}
+	if kind == "" {
+		kind = "decision"
+	}
+	review := &ReceiptReview{
+		Kind:  kind,
+		Model: model,
+	}
+	if hasConfidence && confidence >= 0 && confidence <= 1 {
+		c := confidence
+		review.Confidence = &c
+	}
+	if hasInput || hasOutput || hasComplete {
+		review.Usage = &ReceiptReviewerUsage{
+			InputTokens:  int(inputTokens),
+			OutputTokens: int(outputTokens),
+			Complete:     complete,
+		}
+	}
+	if cost := stringParam(data, "reviewProviderCostUSD"); cost != "" {
+		review.ProviderCostUSD = cost
+	}
+	return review
+}
+
+func numericParam(m map[string]any, key string) (float64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	default:
+		return 0, false
+	}
 }
 
 func stringParam(m map[string]any, key string) string {

@@ -71,6 +71,7 @@ func startTestExtHost(t *testing.T, cwd string, trusted bool, oldHost bool) *tes
 			"cwd":   cwd,
 			"mode":  "tui",
 			"width": 100,
+			"state": map[string]any{"hasUI": true},
 		},
 	})
 	return h

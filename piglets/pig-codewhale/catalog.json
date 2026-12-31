@@ -1,10 +1,10 @@
 {
   "featured": false,
-  "updatedAt": "2026-12-13",
+  "updatedAt": "2026-12-28",
   "languages": ["go"],
   "notes": [
-    "An unofficial Go homage to codewhale-hq/Codewhale (MIT) on PiG v0.9.5. Not affiliated with or endorsed by CodeWhale. Pinned against v0.10.5 (commit fbfb04730783a5ba2242b3307939c3cda58a951e); PARITY.md lists every ported and blocked surface.",
-    "Fuses components/pig-codewhale, pig-mcp-adapter, and the native D91 frontend (piglets/pig-codewhale/frontend) into a standalone binary with 5-mode permission posture (Ask, Accept Edits, Plan, Auto-Review, Full Access via Shift+Tab or /mode), multi-model fleet coordination (/fleet), SHA-256 hash-chained turn receipts (/receipts with resolvedRoute), workspace snapshots (/snapshot, /restore, /undo), and bidirectional session takeover (/sessions, /takeover).",
+    "An unofficial Go homage to codewhale-hq/Codewhale (MIT) on PiG 1.0.0 (Go SDK v0.9.6). Not affiliated with or endorsed by CodeWhale. Pinned against v0.10.6 (commit 145663f17eb86baa111e24a3673132b599d014e5); PARITY.md lists every ported and blocked surface.",
+    "Fuses components/pig-codewhale, pig-mcp-adapter, and the native D91 frontend (piglets/pig-codewhale/frontend) into a standalone binary with 5-mode permission posture (Ask, Accept Edits, Plan, Auto-Review, Full Access via Shift+Tab or /mode), multi-model fleet coordination (/fleet), Auto-Review unverified-MCP checks and [auto_review.decision] receipt confidence/usage, SHA-256 hash-chained turn receipts (/receipts with resolvedRoute), restore-point reuse and workspace snapshots (/snapshot, /restore, /undo), hidden non-interactive sessions and session roles (/role), and bidirectional session takeover (/sessions, /takeover).",
     "Reads ~/.codewhale/config.toml (including root verbosity and chrome_density) and trusted .codewhale/fleets.json strictly read-only without mutating user or upstream configuration files."
   ]
 }

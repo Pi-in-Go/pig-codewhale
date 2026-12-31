@@ -258,6 +258,88 @@ func CreateSnapshotInStore(cwd, agentDir, label, gitHead string) (SnapshotManife
 	return manifest, nil
 }
 
+// EnsureRestorePoint reuses an unchanged restore point for consecutive tool
+// calls and takes a fresh snapshot when any tracked file was created, removed
+// or changed externally.
+func EnsureRestorePoint(cwd, label, gitHead string, previous *SnapshotManifest) (SnapshotManifest, bool, error) {
+	return EnsureRestorePointInStore(cwd, ResolvePigAgentDir(""), label, gitHead, previous)
+}
+
+// EnsureRestorePointInStore reuses previous when the workspace still matches
+// its manifest; otherwise it captures a fresh snapshot in agentDir's store.
+func EnsureRestorePointInStore(cwd, agentDir, label, gitHead string, previous *SnapshotManifest) (SnapshotManifest, bool, error) {
+	if previous != nil && previous.ID != "" && workspaceMatchesManifest(cwd, *previous) {
+		return *previous, true, nil
+	}
+	snap, err := CreateSnapshotInStore(cwd, agentDir, label, gitHead)
+	if err != nil {
+		return SnapshotManifest{}, false, err
+	}
+	return snap, false, nil
+}
+
+// workspaceMatchesManifest reports whether cwd's tracked files exactly match
+// the snapshot manifest: same set of files and same content hashes.
+func workspaceMatchesManifest(cwd string, manifest SnapshotManifest) bool {
+	if strings.TrimSpace(cwd) == "" {
+		return false
+	}
+	root, err := os.OpenRoot(cwd)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+
+	seen := 0
+	matches := true
+	_ = filepath.WalkDir(cwd, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || !matches {
+			return nil
+		}
+		rel, err := filepath.Rel(cwd, path)
+		if err != nil || rel == "." {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if shouldSkipSnapshotDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if err := validateSnapshotRelPath(relSlash); err != nil {
+			return nil
+		}
+		info, err := root.Lstat(relSlash)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxSnapshotFileBytes {
+			return nil
+		}
+		data, err := root.ReadFile(relSlash)
+		if err != nil {
+			matches = false
+			return nil
+		}
+		sum := sha256.Sum256(data)
+		want, ok := manifest.Files[relSlash]
+		if !ok || want != hex.EncodeToString(sum[:]) {
+			matches = false
+			return nil
+		}
+		seen++
+		if seen > len(manifest.Files) {
+			matches = false
+		}
+		return nil
+	})
+	return matches && seen == len(manifest.Files)
+}
+
 // ListSnapshots returns all verified snapshots recorded in the external index
 // for cwd, newest first by index insertion order (not manifest timestamp).
 func ListSnapshots(cwd string) ([]SnapshotManifest, error) {

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
 	"github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend/terntest"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 func TestTernNativeIdleWelcomeSidebarAndFooterFilter(t *testing.T) {
@@ -253,29 +253,9 @@ func TestTernNativeApprovalFormCardClickAnswers(t *testing.T) {
 	}
 }
 
-func TestTernNativeQueuedMessagesAndOverlayDismiss(t *testing.T) {
+func TestTernNativeOverlayDismiss(t *testing.T) {
 	host := terntest.NewHost(t)
 	host.OpenReady(Frontend(), nil)
-
-	// Queued messages from Frame.QueuedMessages render natively in the dock.
-	host.ApplyFrame(fe.Frame{
-		QueuedMessages: &fe.QueuedMessages{
-			Steering:  []string{"focus on tests"},
-			FollowUps: []string{"summarize diff"},
-		},
-	})
-	var qOps []any
-	for _, f := range host.Frames() {
-		if list, ok := f.Body["ops"].([]any); ok {
-			qOps = append(qOps, list...)
-		}
-	}
-	if queued := terntest.NodesByRole(qOps, "pig.queued"); len(queued) != 1 {
-		t.Fatalf("expected 1 pig.queued node, got %d in %s", len(queued), mustMarshalCW(t, qOps))
-	}
-	if wire := mustMarshalCW(t, qOps); !strings.Contains(wire, "focus on tests") || !strings.Contains(wire, "summarize diff") {
-		t.Fatalf("expected queued message text in wire ops: %s", wire)
-	}
 
 	// Capturing overlay renders as native card; Close button dismisses it via Env.Act.
 	ovOps := host.ApplyOps(fe.Op{

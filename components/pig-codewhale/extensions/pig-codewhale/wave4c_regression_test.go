@@ -18,6 +18,6 @@ func TestPigletManifestKeepsBuiltInToolsAndPiGv095Schema(t *testing.T) {
 		t.Fatalf("piglet.yaml must not set tools: [], which strips all built-in tools leaving CodeWhale with 0 tools")
 	}
 	if strings.Contains(manifest, "projectTrust:") {
-		t.Fatalf("piglet.yaml must not contain unsupported PiG v0.9.5 field projectTrust:")
+		t.Fatalf("piglet.yaml must not contain unsupported PiG 1.0.0 field projectTrust:")
 	}
 }

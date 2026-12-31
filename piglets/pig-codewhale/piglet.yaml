@@ -1,5 +1,5 @@
 name: pig-codewhale
-description: "Unofficial Go port of CodeWhale (MIT) as a fused PiG Piglet with 5-mode permission posture (Shift+Tab), multi-model fleets, SHA-256 verifiable turn receipts, workspace snapshots/undo, bidirectional session takeover, and a native D91 CodeWhale TUI frontend."
+description: "Unofficial Go port of CodeWhale v0.10.6 (145663f1, MIT) for PiG 1.0.0 as a fused Piglet with 5-mode permission posture (Shift+Tab), multi-model fleets, Auto-Review checks and decision-model receipts, SHA-256 verifiable turn receipts, workspace snapshots/undo, session roles, bidirectional session takeover, and a native D91 CodeWhale TUI frontend."
 release:
   version: 0.1.0
 build:
