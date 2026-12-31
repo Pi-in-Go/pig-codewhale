@@ -2,11 +2,28 @@ package pigcodewhale
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+)
+
+const (
+	// DefaultAutoReviewDecisionMinConfidence is the minimum decision-model
+	// confidence required before Auto-Review acts on its answer.
+	DefaultAutoReviewDecisionMinConfidence = 0.75
+	// DefaultAutoReviewDecisionTimeoutSecs is the decision-model timeout.
+	DefaultAutoReviewDecisionTimeoutSecs = 90
+	// MaxAutoReviewDecisionTimeoutSecs caps the decision-model timeout.
+	MaxAutoReviewDecisionTimeoutSecs = 300
+
+	retiredFleetRolesWarning = "config.toml table `[fleet.roles]` is ignored; define custom roles in `[fleet.profiles]` and set tools and time limits on the task"
+	retiredRegistryChannel   = "registry"
 )
 
 // CanonicalFleetRoles defines the supported role-based model routing slots.
@@ -15,14 +32,126 @@ var CanonicalFleetRoles = []string{"planner", "coder", "reviewer", "fast"}
 // CodeWhaleConfig holds read-only settings parsed from ~/.codewhale/config.toml
 // merged with workspace .codewhale/fleets.json.
 type CodeWhaleConfig struct {
-	CodeWhaleHome string            `json:"codewhaleHome"`
-	DefaultMode   PermissionMode    `json:"defaultMode"`
-	DefaultModel  string            `json:"defaultModel,omitempty"`
-	ActiveRole    string            `json:"activeRole"`
-	Roles         map[string]string `json:"roles"`
-	ConfigSources []string          `json:"configSources,omitempty"`
-	IgnoredFiles  []string          `json:"ignoredFiles,omitempty"`
-	Warnings      []string          `json:"warnings,omitempty"`
+	CodeWhaleHome      string                   `json:"codewhaleHome"`
+	DefaultMode        PermissionMode           `json:"defaultMode"`
+	DefaultModel       string                   `json:"defaultModel,omitempty"`
+	ActiveRole         string                   `json:"activeRole"`
+	Roles              map[string]string        `json:"roles"`
+	Verbosity          string                   `json:"verbosity,omitempty"`     // "normal" | "concise" | "lean"
+	ChromeDensity      string                   `json:"chromeDensity,omitempty"` // "comfortable" | "quiet"
+	CloudFacts         CloudFactsConfig         `json:"cloudFacts,omitempty"`
+	AutoReviewDecision AutoReviewDecisionConfig `json:"autoReviewDecision,omitempty"`
+	ConfigSources      []string                 `json:"configSources,omitempty"`
+	IgnoredFiles       []string                 `json:"ignoredFiles,omitempty"`
+	Warnings           []string                 `json:"warnings,omitempty"`
+}
+
+// CloudFactsConfig mirrors the [cloud_facts] table's recognised settings.
+type CloudFactsConfig struct {
+	Enabled  *bool  `json:"enabled,omitempty"`
+	Channel  string `json:"channel,omitempty"`
+	URL      string `json:"url,omitempty"`
+	TTLHours int    `json:"ttlHours,omitempty"`
+}
+
+// AutoReviewDecisionConfig mirrors the opt-in [auto_review.decision] guardian
+// route. An unset route leaves the text reviewer as the default.
+type AutoReviewDecisionConfig struct {
+	Provider      string   `json:"provider,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	BaseURL       string   `json:"baseUrl,omitempty"`
+	APIKeyEnv     string   `json:"apiKeyEnv,omitempty"`
+	MinConfidence *float64 `json:"minConfidence,omitempty"`
+	TimeoutSecs   int      `json:"timeoutSecs,omitempty"`
+}
+
+// EffectiveMinConfidence returns the configured confidence floor, defaulting to
+// DefaultAutoReviewDecisionMinConfidence and clamped to [0, 1].
+func (c AutoReviewDecisionConfig) EffectiveMinConfidence() float64 {
+	if c.MinConfidence == nil || math.IsNaN(*c.MinConfidence) || math.IsInf(*c.MinConfidence, 0) {
+		return DefaultAutoReviewDecisionMinConfidence
+	}
+	return math.Min(1, math.Max(0, *c.MinConfidence))
+}
+
+// EffectiveTimeoutSecs returns the configured timeout, defaulting to
+// DefaultAutoReviewDecisionTimeoutSecs and capped at MaxAutoReviewDecisionTimeoutSecs.
+func (c AutoReviewDecisionConfig) EffectiveTimeoutSecs() int {
+	if c.TimeoutSecs <= 0 {
+		return DefaultAutoReviewDecisionTimeoutSecs
+	}
+	if c.TimeoutSecs > MaxAutoReviewDecisionTimeoutSecs {
+		return MaxAutoReviewDecisionTimeoutSecs
+	}
+	return c.TimeoutSecs
+}
+
+// Validate rejects decision-guardian settings that upstream rejects. Empty
+// provider or model means the guardian is not configured.
+func (c AutoReviewDecisionConfig) Validate() error {
+	provider := strings.ToLower(strings.TrimSpace(c.Provider))
+	model := strings.TrimSpace(c.Model)
+	if provider == "" && model == "" {
+		return nil
+	}
+	if provider != "openrouter" && provider != "typesafe" && provider != "typesafe-ai" {
+		return errors.New("invalid auto_review.decision.provider: expected \"openrouter\" or \"typesafe\"")
+	}
+	if model == "" || hasWhitespaceOrControl(model) || len(model) > 256 {
+		return errors.New("invalid auto_review.decision.model: expected a non-empty model identifier of at most 256 characters without whitespace or control characters")
+	}
+	if c.BaseURL != "" && (strings.TrimSpace(c.BaseURL) != c.BaseURL || hasWhitespaceOrControl(c.BaseURL)) {
+		return errors.New("invalid auto_review.decision.base_url: expected a non-empty URL without whitespace or control characters")
+	}
+	if c.APIKeyEnv != "" && (strings.TrimSpace(c.APIKeyEnv) != c.APIKeyEnv || hasWhitespaceOrControl(c.APIKeyEnv)) {
+		return errors.New("invalid auto_review.decision.api_key_env: expected an environment variable name without whitespace or control characters")
+	}
+	if c.MinConfidence != nil && (math.IsNaN(*c.MinConfidence) || math.IsInf(*c.MinConfidence, 0) || *c.MinConfidence < 0 || *c.MinConfidence > 1) {
+		return errors.New("invalid auto_review.decision.min_confidence: expected a number between 0 and 1")
+	}
+	return nil
+}
+
+func hasWhitespaceOrControl(s string) bool {
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// IsRetiredRegistryURL reports whether raw points at the retired signed
+// provider registry endpoint.
+func IsRetiredRegistryURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(u.Hostname(), "codewhale.net") {
+		return false
+	}
+	return u.Path == "/api/facts/v1/registry" || u.Path == "/api/facts/v1/registry/"
+}
+
+// NormalizeVerbosity validates a config.toml root verbosity value.
+func NormalizeVerbosity(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "normal", "concise", "lean":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeChromeDensity validates a config.toml root chrome_density value.
+func NormalizeChromeDensity(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "comfortable", "quiet":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
 }
 
 // FleetFile is the JSON schema stored in <cwd>/.codewhale/fleets.json.
@@ -65,6 +194,8 @@ func LoadCodeWhaleConfig(cwd, homeDir string, projectTrusted bool) CodeWhaleConf
 		DefaultMode:   ModeAcceptEdits,
 		ActiveRole:    "coder",
 		Roles:         DefaultFleetRoles(),
+		Verbosity:     "normal",
+		ChromeDensity: "comfortable",
 	}
 
 	// 1. Read-only drop-in from ~/.codewhale/config.toml
@@ -117,6 +248,7 @@ func LoadCodeWhaleConfig(cwd, homeDir string, projectTrusted bool) CodeWhaleConf
 // and [fleet] / [fleet.roles] tables.
 func parseCodeWhaleTOML(content string, cfg *CodeWhaleConfig) {
 	section := ""
+	rolesWarned := false
 	for _, rawLine := range strings.Split(content, "\n") {
 		line := stripTOMLComment(rawLine)
 		line = strings.TrimSpace(line)
@@ -137,6 +269,16 @@ func parseCodeWhaleTOML(content string, cfg *CodeWhaleConfig) {
 			continue
 		}
 
+		if section == "fleet.roles" || strings.HasPrefix(section, "fleet.roles.") {
+			// Retired role presets still load, but nothing reads them. Keep the
+			// config loadable and tell the user where custom roles belong now.
+			if !rolesWarned {
+				cfg.Warnings = append(cfg.Warnings, retiredFleetRolesWarning)
+				rolesWarned = true
+			}
+			continue
+		}
+
 		switch section {
 		case "":
 			switch key {
@@ -152,8 +294,16 @@ func parseCodeWhaleTOML(content string, cfg *CodeWhaleConfig) {
 						cfg.ActiveRole = r
 					}
 				}
+			case "verbosity":
+				if v, ok := NormalizeVerbosity(val); ok {
+					cfg.Verbosity = v
+				}
+			case "chrome_density":
+				if d, ok := NormalizeChromeDensity(val); ok {
+					cfg.ChromeDensity = d
+				}
 			}
-		case "fleet", "fleet.roles":
+		case "fleet":
 			switch key {
 			case "active_role", "default_role":
 				if r := normalizeFleetRole(val); r != "" {
@@ -166,6 +316,50 @@ func parseCodeWhaleTOML(content string, cfg *CodeWhaleConfig) {
 					cfg.Roles[r] = val
 				}
 			}
+		case "cloud_facts":
+			switch key {
+			case "enabled":
+				if b, ok := parseTOMLBool(val); ok {
+					cfg.CloudFacts.Enabled = &b
+				}
+			case "channel":
+				cfg.CloudFacts.Channel = val
+				if strings.EqualFold(strings.TrimSpace(val), retiredRegistryChannel) {
+					cfg.Warnings = append(cfg.Warnings, `[cloud_facts] channel = "registry" was retired; use channel = "stable" or the model list`)
+				}
+			case "url":
+				cfg.CloudFacts.URL = val
+				if IsRetiredRegistryURL(val) {
+					cfg.Warnings = append(cfg.Warnings, "[cloud_facts] url points at the retired signed provider registry")
+				}
+			case "ttl_hours":
+				if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n > 0 {
+					cfg.CloudFacts.TTLHours = n
+				}
+			}
+		case "auto_review.decision":
+			switch key {
+			case "provider":
+				cfg.AutoReviewDecision.Provider = val
+			case "model":
+				cfg.AutoReviewDecision.Model = val
+			case "base_url", "baseurl":
+				cfg.AutoReviewDecision.BaseURL = val
+			case "api_key_env", "apikeyenv":
+				cfg.AutoReviewDecision.APIKeyEnv = val
+			case "min_confidence", "minconfidence":
+				if f, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
+					cfg.AutoReviewDecision.MinConfidence = &f
+				} else {
+					cfg.Warnings = append(cfg.Warnings, "invalid auto_review.decision.min_confidence: expected a number between 0 and 1")
+				}
+			case "timeout_secs", "timeoutsecs":
+				if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil {
+					cfg.AutoReviewDecision.TimeoutSecs = n
+				} else {
+					cfg.Warnings = append(cfg.Warnings, "invalid auto_review.decision.timeout_secs: expected a positive integer")
+				}
+			}
 		case "permissions":
 			if key == "mode" || key == "posture" || key == "default_mode" {
 				if parsed, ok := ParseMode(val); ok {
@@ -173,6 +367,20 @@ func parseCodeWhaleTOML(content string, cfg *CodeWhaleConfig) {
 				}
 			}
 		}
+	}
+	if err := cfg.AutoReviewDecision.Validate(); err != nil {
+		cfg.Warnings = append(cfg.Warnings, err.Error())
+	}
+}
+
+func parseTOMLBool(val string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
 	}
 }
 

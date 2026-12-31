@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 const (

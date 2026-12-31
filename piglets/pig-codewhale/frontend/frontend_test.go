@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 var sgrColorRegex = regexp.MustCompile(`\x1b\[[0-9;]*m`)

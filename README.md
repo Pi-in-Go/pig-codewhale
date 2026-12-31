@@ -15,7 +15,7 @@
 
 ---
 
-`pig-codewhale` ports [CodeWhale](https://github.com/codewhale-hq/Codewhale) (commit `0026ae0447`, MIT) to [PiG](https://github.com/MichaelKinsy/PiG) as a single Go binary with a terminal frontend and read-only `~/.codewhale/config.toml` drop-in support.
+`pig-codewhale` ports [CodeWhale](https://github.com/codewhale-hq/Codewhale) (synced to v0.10.6 / `145663f1`, MIT) to [PiG](https://github.com/Pi-in-Go/PiG) 1.0.0 (Go SDK v0.9.6) as a single Go binary with a terminal frontend and read-only `~/.codewhale/config.toml` drop-in support.
 
 ## Build and run
 
@@ -42,6 +42,7 @@ pig piglet build dist/staged/piglets/pig-codewhale/piglet.yaml --format binary -
 | `/receipts` | View SHA-256 hash-chained turn receipts |
 | `/snapshot`, `/undo`, `/restore <id>` | Manage pre-turn workspace snapshots and rollbacks |
 | `/sessions`, `/takeover <id\|unlink>` | Discover and take over CodeWhale or PiG sessions |
+| `/role [<id>]` | Show or set the conversation-scoped role before the first message |
 
 ## Layout
 

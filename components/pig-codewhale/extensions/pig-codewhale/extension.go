@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -27,20 +27,24 @@ const (
 // CodeWhaleState is the JSON snapshot published via
 // ctx.SetStatus("codewhale", "codewhale-state:"+json) to the pig-codewhale D91 frontend.
 type CodeWhaleState struct {
-	Version       string            `json:"version"`
-	Mode          PermissionMode    `json:"mode"`
-	ModeLabel     string            `json:"modeLabel"`
-	FleetRole     string            `json:"fleetRole"`
-	FleetRoles    map[string]string `json:"fleetRoles,omitempty"`
-	Model         string            `json:"model"`
-	Cwd           string            `json:"cwd"`
-	GitBranch     string            `json:"gitBranch"`
-	GitDirty      bool              `json:"gitDirty"`
-	ReceiptCount  int               `json:"receiptCount"`
-	SnapshotCount int               `json:"snapshotCount"`
-	LinkedSession string            `json:"linkedSession,omitempty"`
-	Sessions      []SessionSummary  `json:"sessions,omitempty"`
-	Warnings      []string          `json:"warnings,omitempty"`
+	Version           string            `json:"version"`
+	Mode              PermissionMode    `json:"mode"`
+	ModeLabel         string            `json:"modeLabel"`
+	FleetRole         string            `json:"fleetRole"`
+	FleetRoles        map[string]string `json:"fleetRoles,omitempty"`
+	FleetCoordination bool              `json:"fleetCoordination,omitempty"`
+	Verbosity         string            `json:"verbosity,omitempty"`
+	ChromeDensity     string            `json:"chromeDensity,omitempty"`
+	Model             string            `json:"model"`
+	Cwd               string            `json:"cwd"`
+	GitBranch         string            `json:"gitBranch"`
+	GitDirty          bool              `json:"gitDirty"`
+	ReceiptCount      int               `json:"receiptCount"`
+	SnapshotCount     int               `json:"snapshotCount"`
+	LinkedSession     string            `json:"linkedSession,omitempty"`
+	SessionRole       *SessionRole      `json:"sessionRole,omitempty"`
+	Sessions          []SessionSummary  `json:"sessions,omitempty"`
+	Warnings          []string          `json:"warnings,omitempty"`
 }
 
 type turnRecord struct {
@@ -50,6 +54,7 @@ type turnRecord struct {
 	Mode           PermissionMode
 	FleetRole      string
 	Model          string
+	Coordination   bool
 	GitHeadBefore  string
 	SnapshotTaken  bool
 	SnapshotID     string
@@ -61,21 +66,25 @@ type turnRecord struct {
 type codewhaleRuntime struct {
 	mu sync.RWMutex
 
-	cfg             CodeWhaleConfig
-	mode            PermissionMode
-	cwd             string
-	homeDir         string
-	model           string
-	gitBranch       string
-	gitDirty        bool
-	receiptCount    int
-	snapshotCount   int
-	projectTrusted  bool
-	lastTurnSnapID  string
-	lastTurnTouched []string
-	linked          *LinkedSession
-	sessions        []SessionSummary
-	turn            turnRecord
+	cfg               CodeWhaleConfig
+	mode              PermissionMode
+	fleetCoordination bool
+	cwd               string
+	homeDir           string
+	model             string
+	gitBranch         string
+	gitDirty          bool
+	receiptCount      int
+	snapshotCount     int
+	projectTrusted    bool
+	lastTurnSnapID    string
+	lastTurnTouched   []string
+	linked            *LinkedSession
+	sessions          []SessionSummary
+	turn              turnRecord
+	role              *SessionRole
+	roleLocked        bool
+	restorePoint      *SnapshotManifest
 
 	gitProbeRunning bool
 	gitProbePending bool
@@ -144,6 +153,12 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 
 		receipts, _ := LoadReceipts(cwd)
 		snaps, _ := ListSnapshotsInStore(cwd, ResolvePigAgentDir(home))
+		var sessionRole *SessionRole
+		if sf := sessionFileFromContext(ctx); sf != "" {
+			if loaded, err := LoadSessionRole(sf); err == nil && loaded != nil {
+				sessionRole = loaded
+			}
+		}
 
 		s.mu.Lock()
 		s.cfg = cfg
@@ -154,6 +169,9 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.model = model
 		s.receiptCount = len(receipts)
 		s.snapshotCount = len(snaps)
+		s.role = sessionRole
+		s.roleLocked = len(receipts) > 0
+		s.restorePoint = nil
 		s.shutdown = false
 		s.mu.Unlock()
 
@@ -189,6 +207,9 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		if hostModel := strings.TrimSpace(ctx.Model()); hostModel != "" {
 			s.model = hostModel
 		}
+		// A session role is fixed after its first message.
+		s.roleLocked = true
+		s.restorePoint = nil
 		s.turn = turnRecord{
 			Active:        true,
 			TurnIndex:     nextIdx,
@@ -196,6 +217,7 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 			Mode:          s.mode,
 			FleetRole:     s.cfg.ActiveRole,
 			Model:         s.model,
+			Coordination:  s.fleetCoordination,
 			GitHeadBefore: head,
 		}
 		linked := s.linked
@@ -224,14 +246,17 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.mu.RLock()
 		mode := s.mode
 		cwd := s.cwd
+		decisionModel := s.cfg.AutoReviewDecision.Model
 		s.mu.RUnlock()
 		if cwd == "" {
 			cwd = ctx.Cwd()
 		}
 
-		verdict := EvaluateToolCall(mode, toolName, input)
+		hints := extractToolCallHints(data)
+		verdict := EvaluateToolCallWithHints(mode, toolName, input, hints)
 		summary := summarizeToolInput(toolName, input)
 		touched := ExtractTouchedPaths(toolName, input)
+		review := extractReceiptReview(data, mode, decisionModel)
 
 		switch verdict.Decision {
 		case DecisionDeny:
@@ -282,18 +307,23 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 			}
 		}
 
-		// Before the first mutating tool in a turn, automatically capture a workspace snapshot for /undo.
+		// Before each mutating tool call, reuse an unchanged restore point or
+		// take a fresh snapshot when the workspace changed externally.
 		if verdict.Mutating && cwd != "" {
 			s.ensurePreTurnSnapshot(cwd)
 		}
 
-		s.recordToolCall(ReceiptToolCall{
+		tc := ReceiptToolCall{
 			Name:      toolName,
 			Summary:   summary,
 			Decision:  string(verdict.Decision),
 			ReviewTag: verdict.ReviewTag,
 			Blocked:   false,
-		}, touched)
+		}
+		if review != nil {
+			tc.ApplyReviewEvidence(*review)
+		}
+		s.recordToolCall(tc, touched)
 
 		return nil, nil
 	})
@@ -313,11 +343,16 @@ func (s *codewhaleRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.mu.Unlock()
 		if tr.Active && cwd != "" {
 			rec := TurnReceipt{
-				TurnIndex:     tr.TurnIndex,
-				Timestamp:     time.Now().UTC().Format(time.RFC3339),
-				Mode:          tr.Mode,
-				FleetRole:     tr.FleetRole,
-				Model:         tr.Model,
+				TurnIndex: tr.TurnIndex,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Mode:      tr.Mode,
+				FleetRole: tr.FleetRole,
+				Model:     tr.Model,
+				ResolvedRoute: &ReceiptResolvedRoute{
+					Role:         tr.FleetRole,
+					Model:        tr.Model,
+					Coordination: tr.Coordination,
+				},
 				ToolCalls:     tr.ToolCalls,
 				FilesTouched:  tr.FilesTouched,
 				GitHeadBefore: tr.GitHeadBefore,
@@ -388,15 +423,18 @@ func (s *codewhaleRuntime) registerCommands(ext *sdk.Extension) {
 	})
 
 	ext.RegisterCommand("fleet", sdk.CommandOptions{
-		Description: "Manage multi-model fleet roles (status | use <role> | set <role> <model>)",
+		Description: "Coordinate multi-model fleet mode or manage roles (<task> | on | off | status | use <role> | set <role> <model> | help)",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
 			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "on", Label: "on", Description: "Enter Fleet coordination mode"},
+				{Value: "off", Label: "off", Description: "Exit Fleet coordination mode"},
 				{Value: "status", Label: "status", Description: "Show fleet roles and active routing"},
 				{Value: "use planner", Label: "use planner", Description: "Route turns to planner model"},
 				{Value: "use coder", Label: "use coder", Description: "Route turns to coder model"},
 				{Value: "use reviewer", Label: "use reviewer", Description: "Route turns to reviewer model"},
 				{Value: "use fast", Label: "use fast", Description: "Route turns to fast model"},
 				{Value: "set ", Label: "set <role> <model>", Description: "Assign model to a fleet role"},
+				{Value: "help", Label: "help", Description: "Show Fleet coordination usage"},
 			}), nil
 		},
 		Handler: func(ctx sdk.Context, args string) error {
@@ -436,6 +474,10 @@ func (s *codewhaleRuntime) registerCommands(ext *sdk.Extension) {
 
 	ext.Command("takeover", "Take over a CodeWhale session with append-only write-back (/takeover <id|unlink>)", func(ctx sdk.Context, args string) error {
 		return s.cmdTakeover(ctx, args)
+	})
+
+	ext.Command("role", "Show or set the conversation role (/role [<id>])", func(ctx sdk.Context, args string) error {
+		return s.cmdRole(ctx, args)
 	})
 
 	ext.Command("status", "Show CodeWhale posture, fleet, receipts, snapshots, and session status", func(ctx sdk.Context, _ string) error {
@@ -483,19 +525,79 @@ func (s *codewhaleRuntime) cmdMode(ctx sdk.Context, args string) error {
 	return sendCommandOutput(ctx, fmt.Sprintf("Permissions changed to %s (%s)", ModeBadge(next), next))
 }
 
-func (s *codewhaleRuntime) cmdFleet(ctx sdk.Context, args string) error {
-	fields := strings.Fields(strings.TrimSpace(args))
+func (s *codewhaleRuntime) applyFleetCommand(args string) (reply string, coordTask string, stateChanged bool) {
+	trimmed := strings.TrimSpace(args)
+	fields := strings.Fields(trimmed)
 	if len(fields) == 0 || strings.EqualFold(fields[0], "status") {
 		s.mu.RLock()
 		active := s.cfg.ActiveRole
 		roles := maps.Clone(s.cfg.Roles)
 		sources := slices.Clone(s.cfg.ConfigSources)
+		coord := s.fleetCoordination
 		s.mu.RUnlock()
-		return sendCommandOutput(ctx, FormatFleetStatus(active, roles, sources))
+		out := FormatFleetStatus(active, roles, sources)
+		if coord {
+			out += "\nCoordination mode: ON (use /fleet off to exit)"
+		} else {
+			out += "\nCoordination mode: OFF (use /fleet on or /fleet <task>)"
+		}
+		return out, "", false
 	}
 
 	sub := strings.ToLower(fields[0])
 	switch sub {
+	case "on":
+		if len(fields) == 1 {
+			s.mu.Lock()
+			s.fleetCoordination = true
+			role := s.cfg.ActiveRole
+			s.mu.Unlock()
+			return fmt.Sprintf("Fleet coordination mode ON (active role: %s). Use /fleet off to exit.", role), "", true
+		}
+	case "off":
+		if len(fields) == 1 {
+			s.mu.Lock()
+			s.fleetCoordination = false
+			s.mu.Unlock()
+			return "Fleet coordination mode OFF.", "", true
+		}
+	case "help", "?":
+		if len(fields) == 1 {
+			return "Usage: /fleet [<task>|on|off|status|use <role>|set <role> <model>|help]", "", false
+		}
+	}
+
+	// Treat any other non-verb phrase as /fleet <task> coordination request.
+	s.mu.Lock()
+	s.fleetCoordination = true
+	role := s.cfg.ActiveRole
+	s.mu.Unlock()
+	return fmt.Sprintf("Fleet coordination mode ON (role: %s) — starting task: %s", role, trimmed), trimmed, true
+}
+
+func (s *codewhaleRuntime) cmdFleet(ctx sdk.Context, args string) error {
+	trimmed := strings.TrimSpace(args)
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		reply, _, _ := s.applyFleetCommand("")
+		return sendCommandOutput(ctx, reply)
+	}
+
+	sub := strings.ToLower(fields[0])
+	switch sub {
+	case "status":
+		if len(fields) == 1 {
+			reply, _, _ := s.applyFleetCommand("status")
+			return sendCommandOutput(ctx, reply)
+		}
+	case "on", "off", "help", "?":
+		if len(fields) == 1 {
+			reply, _, changed := s.applyFleetCommand(trimmed)
+			if changed {
+				s.publishState(ctx)
+			}
+			return sendCommandOutput(ctx, reply)
+		}
 	case "use":
 		if len(fields) < 2 {
 			return sendCommandOutput(ctx, "Usage: /fleet use <planner|coder|reviewer|fast>")
@@ -554,9 +656,17 @@ func (s *codewhaleRuntime) cmdFleet(ctx sdk.Context, args string) error {
 		}
 		s.publishState(ctx)
 		return sendCommandOutput(ctx, fmt.Sprintf("Fleet role %s set to %s (saved to .codewhale/fleets.json)", role, model))
-	default:
-		return sendCommandOutput(ctx, "Usage: /fleet [status | use <role> | set <role> <model>]")
 	}
+
+	reply, task, changed := s.applyFleetCommand(trimmed)
+	if changed {
+		s.publishState(ctx)
+	}
+	if task != "" {
+		_ = ctx.SendMessage(outputCustomType, reply, true, sdk.SendMessageOptions{TriggerTurn: sdk.Bool(true)})
+		return nil
+	}
+	return sendCommandOutput(ctx, reply)
 }
 
 func (s *codewhaleRuntime) cmdReceipts(ctx sdk.Context, args string) error {
@@ -664,7 +774,18 @@ func (s *codewhaleRuntime) cmdRestore(ctx sdk.Context, args string) error {
 	if s.lastTurnSnapID != "" && (id == "" || id == "last" || id == "latest" || id == s.lastTurnSnapID || strings.HasPrefix(s.lastTurnSnapID, id)) {
 		createdAfter = slices.Clone(s.lastTurnTouched)
 	}
+	lastTurnSnapID := s.lastTurnSnapID
 	s.mu.RUnlock()
+
+	if id == "" || id == "last" || id == "latest" {
+		snaps, _ := ListSnapshotsInStore(cwd, agentDir)
+		if lastTurnSnapID == "" {
+			if len(snaps) == 0 {
+				return sendCommandOutput(ctx, "Nothing to undo: no recorded file edits yet. The next mutating tool call records a restore point automatically.")
+			}
+			return sendCommandOutput(ctx, "Nothing to undo: no recorded file edits for this turn. Use /restore <id> to restore a workspace snapshot, or continue with a mutating tool call.")
+		}
+	}
 
 	m, restored, removed, err := RestoreSnapshotFromStore(cwd, agentDir, id, createdAfter...)
 	if err != nil {
@@ -744,6 +865,66 @@ func (s *codewhaleRuntime) cmdTakeover(ctx sdk.Context, args string) error {
 	return sendCommandOutput(ctx, fmt.Sprintf("Selected PiG session %s (%s).", target.ID, target.Path))
 }
 
+// applyRoleCommand reports or installs the conversation-scoped role. A role is
+// resolved before the first message and fixed afterwards; it is guidance only
+// and never changes permissions.
+func (s *codewhaleRuntime) applyRoleCommand(args, sessionPath string) (string, error) {
+	arg := strings.TrimSpace(args)
+	s.mu.RLock()
+	role := s.role
+	locked := s.roleLocked
+	s.mu.RUnlock()
+
+	if arg == "" {
+		if role == nil {
+			return "No session role set. Use /role <id> to choose one before the first message.", nil
+		}
+		source := role.sourceLabel()
+		if strings.TrimSpace(role.SourcePath) != "" {
+			source = role.SourcePath
+		}
+		return fmt.Sprintf("Session role: %s (%s) · %s", role.Name(), role.ID, source), nil
+	}
+
+	if locked {
+		return "", fmt.Errorf("session role is fixed after the first message; start a new conversation with /new --role %s", arg)
+	}
+	s.mu.RLock()
+	cwd := s.cwd
+	home := s.homeDir
+	linked := s.linked
+	s.mu.RUnlock()
+	resolved, err := ResolveSessionRole(cwd, home, arg)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.role = &resolved
+	s.mu.Unlock()
+	if strings.TrimSpace(sessionPath) != "" {
+		if err := SaveSessionRole(sessionPath, &resolved); err != nil {
+			return fmt.Sprintf("Session role set to %s (%s) in memory, but failed to save it with the session: %v", resolved.Name(), resolved.ID, err), nil
+		}
+	}
+	if linked != nil && linked.CodeWhalePath != "" && linked.CodeWhalePath != sessionPath {
+		_ = SaveSessionRole(linked.CodeWhalePath, &resolved)
+	}
+	source := resolved.sourceLabel()
+	if strings.TrimSpace(resolved.SourcePath) != "" {
+		source = resolved.SourcePath
+	}
+	return fmt.Sprintf("Session role set to %s (%s) · %s", resolved.Name(), resolved.ID, source), nil
+}
+
+func (s *codewhaleRuntime) cmdRole(ctx sdk.Context, args string) error {
+	msg, err := s.applyRoleCommand(args, sessionFileFromContext(ctx))
+	if err != nil {
+		return sendCommandOutput(ctx, err.Error())
+	}
+	s.publishState(ctx)
+	return sendCommandOutput(ctx, msg)
+}
+
 func (s *codewhaleRuntime) cmdStatus(ctx sdk.Context) error {
 	st := s.snapshotState()
 	var b strings.Builder
@@ -764,6 +945,9 @@ func (s *codewhaleRuntime) cmdStatus(ctx sdk.Context) error {
 	if st.LinkedSession != "" {
 		fmt.Fprintf(&b, "  Takeover:  linked to %s (append-only write-back)\n", st.LinkedSession)
 	}
+	if st.SessionRole != nil {
+		fmt.Fprintf(&b, "  Role:      %s (%s)\n", st.SessionRole.Name(), st.SessionRole.ID)
+	}
 	return sendCommandOutput(ctx, strings.TrimRight(b.String(), "\n"))
 }
 
@@ -771,13 +955,14 @@ func (s *codewhaleRuntime) cmdHelp(ctx sdk.Context) error {
 	help := strings.Join([]string{
 		"PiG-CodeWhale Slash Commands:",
 		"  /mode [ask|accept-edits|plan|auto-review|full-access|cycle]  Set or cycle 5-mode permission posture (Shift+Tab)",
-		"  /fleet [status|use <role>|set <role> <model>]                Inspect or route multi-model fleet roles",
+		"  /fleet [<task>|on|off|status|use <role>|set <role> <model>|help]  Coordinate Fleet or route roles",
 		"  /receipts [verify|last|clear]                                Inspect or verify SHA-256 turn receipts",
 		"  /snapshot [label|list]                                       Create or list workspace snapshots",
 		"  /undo                                                        Restore latest pre-turn workspace snapshot",
 		"  /restore <id>                                                Restore workspace to a specific snapshot",
 		"  /sessions                                                    List discovered CodeWhale and PiG sessions",
 		"  /takeover <id|unlink>                                        Take over a CodeWhale session with write-back",
+		"  /role [<id>]                                                 Show or set the conversation role before the first message",
 		"  /status                                                      Show posture, fleet, receipts, and workspace status",
 		"  /help                                                        Show this command reference",
 	}, "\n")
@@ -794,21 +979,30 @@ func (s *codewhaleRuntime) snapshotState() CodeWhaleState {
 	if s.linked != nil {
 		linkedID = s.linked.CodeWhaleID
 	}
+	var roleCopy *SessionRole
+	if s.role != nil {
+		cp := *s.role
+		roleCopy = &cp
+	}
 	return CodeWhaleState{
-		Version:       codewhaleVersion,
-		Mode:          s.mode,
-		ModeLabel:     ModeLabel(s.mode),
-		FleetRole:     s.cfg.ActiveRole,
-		FleetRoles:    maps.Clone(s.cfg.Roles),
-		Model:         s.model,
-		Cwd:           s.cwd,
-		GitBranch:     s.gitBranch,
-		GitDirty:      s.gitDirty,
-		ReceiptCount:  s.receiptCount,
-		SnapshotCount: s.snapshotCount,
-		LinkedSession: linkedID,
-		Sessions:      slices.Clone(s.sessions),
-		Warnings:      slices.Clone(s.cfg.Warnings),
+		Version:           codewhaleVersion,
+		Mode:              s.mode,
+		ModeLabel:         ModeLabel(s.mode),
+		FleetRole:         s.cfg.ActiveRole,
+		FleetRoles:        maps.Clone(s.cfg.Roles),
+		FleetCoordination: s.fleetCoordination,
+		Verbosity:         s.cfg.Verbosity,
+		ChromeDensity:     s.cfg.ChromeDensity,
+		Model:             s.model,
+		Cwd:               s.cwd,
+		GitBranch:         s.gitBranch,
+		GitDirty:          s.gitDirty,
+		ReceiptCount:      s.receiptCount,
+		SnapshotCount:     s.snapshotCount,
+		LinkedSession:     linkedID,
+		SessionRole:       roleCopy,
+		Sessions:          slices.Clone(s.sessions),
+		Warnings:          slices.Clone(s.cfg.Warnings),
 	}
 }
 
@@ -837,6 +1031,16 @@ func (s *codewhaleRuntime) buildPromptSection() string {
 		if _, ok := st.FleetRoles[st.FleetRole]; ok {
 			fmt.Fprintf(&b, "Active multi-model fleet role: %s.\n", st.FleetRole)
 		}
+	}
+	if st.FleetCoordination {
+		b.WriteString("Fleet coordination mode is ACTIVE for this conversation.\n")
+	}
+	if st.Verbosity != "" && st.Verbosity != "normal" {
+		fmt.Fprintf(&b, "Response verbosity preference: %s.\n", st.Verbosity)
+	}
+	if st.SessionRole != nil {
+		b.WriteString("\n\n")
+		b.WriteString(st.SessionRole.Guidance())
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -874,27 +1078,31 @@ func (s *codewhaleRuntime) recordToolCall(tc ReceiptToolCall, touched []string) 
 }
 
 func (s *codewhaleRuntime) ensurePreTurnSnapshot(cwd string) {
-	s.mu.Lock()
-	if s.turn.SnapshotTaken {
-		s.mu.Unlock()
-		return
-	}
-	s.turn.SnapshotTaken = true
+	s.mu.RLock()
+	prev := s.restorePoint
 	turnIdx := s.turn.TurnIndex
 	head := s.turn.GitHeadBefore
 	home := s.homeDir
-	s.mu.Unlock()
+	s.mu.RUnlock()
 
-	agentDir := ResolvePigAgentDir(home)
-	if m, err := CreateSnapshotInStore(cwd, agentDir, fmt.Sprintf("pre-turn-%d", turnIdx), head); err == nil {
-		snaps, _ := ListSnapshotsInStore(cwd, agentDir)
-		s.mu.Lock()
-		s.snapshotCount = len(snaps)
-		if s.turn.Active && s.turn.TurnIndex == turnIdx {
-			s.turn.SnapshotID = m.ID
-		}
-		s.mu.Unlock()
+	label := fmt.Sprintf("pre-turn-%d", turnIdx)
+	if prev != nil {
+		label = fmt.Sprintf("pre-tool-%d", turnIdx)
 	}
+	agentDir := ResolvePigAgentDir(home)
+	m, _, err := EnsureRestorePointInStore(cwd, agentDir, label, head, prev)
+	if err != nil {
+		return
+	}
+	snaps, _ := ListSnapshotsInStore(cwd, agentDir)
+	s.mu.Lock()
+	s.restorePoint = &m
+	s.snapshotCount = len(snaps)
+	if s.turn.Active && s.turn.TurnIndex == turnIdx {
+		s.turn.SnapshotID = m.ID
+		s.turn.SnapshotTaken = true
+	}
+	s.mu.Unlock()
 }
 
 func (s *codewhaleRuntime) refreshSessions(ctx sdk.Context) {
@@ -1041,6 +1249,96 @@ func sendCommandOutput(ctx sdk.Context, text string) error {
 	}
 	_ = ctx.SendMessage(outputCustomType, text, true, sdk.SendMessageOptions{TriggerTurn: sdk.Bool(false)})
 	return nil
+}
+
+func extractToolCallHints(data map[string]any) ToolCallHints {
+	var hints ToolCallHints
+	if data == nil {
+		return hints
+	}
+	readBool := func(m map[string]any, key string) (bool, bool) {
+		if m == nil {
+			return false, false
+		}
+		b, ok := m[key].(bool)
+		return b, ok
+	}
+	annotations, _ := data["annotations"].(map[string]any)
+	if annotations == nil {
+		annotations, _ = data["toolAnnotations"].(map[string]any)
+	}
+	if b, ok := readBool(annotations, "readOnlyHint"); ok {
+		hints.ReadOnlyHint = b
+	}
+	if b, ok := readBool(annotations, "destructiveHint"); ok {
+		hints.DestructiveHint = b
+	}
+	if b, ok := readBool(data, "readOnlyHint"); ok {
+		hints.ReadOnlyHint = b
+	}
+	if b, ok := readBool(data, "destructiveHint"); ok {
+		hints.DestructiveHint = b
+	}
+	if b, ok := readBool(data, "trustedReadOnly"); ok {
+		hints.Trusted = b
+	}
+	return hints
+}
+
+func extractReceiptReview(data map[string]any, mode PermissionMode, decisionModel string) *ReceiptReview {
+	if mode != ModeAutoReview || data == nil {
+		return nil
+	}
+	kind := stringParam(data, "reviewKind")
+	model := stringParam(data, "reviewModel")
+	if model == "" {
+		model = strings.TrimSpace(decisionModel)
+	}
+	confidence, hasConfidence := numericParam(data, "reviewConfidence")
+	inputTokens, hasInput := numericParam(data, "reviewInputTokens")
+	outputTokens, hasOutput := numericParam(data, "reviewOutputTokens")
+	complete, hasComplete := data["reviewUsageComplete"].(bool)
+	if kind == "" && !hasConfidence && !hasInput && !hasOutput && !hasComplete && stringParam(data, "reviewModel") == "" {
+		return nil
+	}
+	if kind == "" {
+		kind = "decision"
+	}
+	review := &ReceiptReview{
+		Kind:  kind,
+		Model: model,
+	}
+	if hasConfidence && confidence >= 0 && confidence <= 1 {
+		c := confidence
+		review.Confidence = &c
+	}
+	if hasInput || hasOutput || hasComplete {
+		review.Usage = &ReceiptReviewerUsage{
+			InputTokens:  int(inputTokens),
+			OutputTokens: int(outputTokens),
+			Complete:     complete,
+		}
+	}
+	if cost := stringParam(data, "reviewProviderCostUSD"); cost != "" {
+		review.ProviderCostUSD = cost
+	}
+	return review
+}
+
+func numericParam(m map[string]any, key string) (float64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	default:
+		return 0, false
+	}
 }
 
 func stringParam(m map[string]any, key string) string {

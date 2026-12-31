@@ -9,3 +9,7 @@
 {"id": "config:codewhale-toml-dropin", "area": "config", "title": "~/.codewhale/config.toml read-only drop-in & .codewhale/fleets.json", "tier": "runtime-proven"}
 {"id": "policy:5-mode-posture", "area": "permission", "title": "5-mode permission posture (Ask/Accept Edits/Plan/Auto-Review/Full Access)", "tier": "runtime-proven"}
 {"id": "ui:d91-codewhale-tui", "area": "ui", "title": "D91 CodeWhale TUI frontend", "tier": "runtime-proven"}
+{"id": "command:role", "area": "command", "title": "/role", "tier": "unit-proven"}
+{"id": "config:auto-review-decision", "area": "config", "title": "[auto_review.decision] config and receipt confidence/usage", "tier": "unit-proven"}
+{"id": "config:retired-config-tables", "area": "config", "title": "[fleet.roles] ignored and retired [cloud_facts] registry", "tier": "unit-proven"}
+{"id": "policy:auto-review-mcp-check", "area": "permission", "title": "Auto-Review unverified MCP tool check", "tier": "unit-proven"}

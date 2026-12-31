@@ -97,6 +97,23 @@ type ToolVerdict struct {
 	Mutating  bool
 }
 
+// ToolCallHints carries MCP tool annotations reported by the host. MCP
+// readOnlyHint values are author claims and are NOT verified: Auto-Review must
+// still check a declared read-only MCP tool instead of trusting the label.
+type ToolCallHints struct {
+	ReadOnlyHint    bool
+	DestructiveHint bool
+	// Trusted marks a read-only hint as verified by a reviewed plugin or the
+	// signed desktop browser pool. Local MCP annotations are never trusted.
+	Trusted bool
+}
+
+// IsMCPTool reports whether toolName addresses an MCP server tool.
+func IsMCPTool(toolName string) bool {
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	return strings.HasPrefix(name, "mcp_") || strings.HasPrefix(name, "mcp__")
+}
+
 var readOnlyTools = map[string]bool{
 	"read":        true,
 	"read_file":   true,
@@ -216,6 +233,13 @@ func ExtractTouchedPaths(toolName string, input map[string]any) []string {
 
 // EvaluateToolCall evaluates a tool invocation against the active 5-mode permission posture.
 func EvaluateToolCall(mode PermissionMode, toolName string, input map[string]any) ToolVerdict {
+	return EvaluateToolCallWithHints(mode, toolName, input, ToolCallHints{})
+}
+
+// EvaluateToolCallWithHints evaluates a tool invocation with MCP annotation
+// hints. A declared read-only MCP tool is still checked under Auto-Review;
+// only a verified/trusted read-only hint runs like a built-in resource read.
+func EvaluateToolCallWithHints(mode PermissionMode, toolName string, input map[string]any, hints ToolCallHints) ToolVerdict {
 	name := strings.ToLower(strings.TrimSpace(toolName))
 	isEdit := fileEditTools[name]
 	isShell := shellTools[name]
@@ -223,6 +247,45 @@ func EvaluateToolCall(mode PermissionMode, toolName string, input map[string]any
 
 	if readOnlyTools[name] {
 		return ToolVerdict{Decision: DecisionAllow, Mutating: false}
+	}
+
+	if IsMCPTool(name) {
+		if hints.Trusted && hints.ReadOnlyHint {
+			return ToolVerdict{Decision: DecisionAllow, Mutating: false}
+		}
+		// A declared destructive hint always blocks under Auto-Review; a
+		// declared read-only hint from an unverified server is still checked.
+		if mode == ModeFullAccess {
+			return ToolVerdict{
+				Decision: DecisionAllow,
+				Mutating: true,
+				Reason:   "unrestricted under Full Access posture",
+			}
+		}
+		if mode == ModePlan || hints.DestructiveHint {
+			tag := "auto-review:mcp-unverified"
+			reason := fmt.Sprintf("unverified MCP tool %q cannot run under %s", toolName, ModeLabel(mode))
+			if mode == ModeAutoReview {
+				reason = fmt.Sprintf("Auto-Review blocked unverified MCP tool %q (destructive hint)", toolName)
+				tag = "auto-review:blocked"
+			}
+			return ToolVerdict{
+				Decision:  DecisionDeny,
+				Mutating:  true,
+				ReviewTag: tag,
+				Reason:    reason,
+			}
+		}
+		reason := fmt.Sprintf("Auto-Review requires confirmation for unverified MCP tool %q", toolName)
+		if hints.ReadOnlyHint {
+			reason = fmt.Sprintf("Auto-Review requires confirmation for unverified MCP tool %q (declared read-only is not verified)", toolName)
+		}
+		return ToolVerdict{
+			Decision:  DecisionPrompt,
+			Mutating:  true,
+			ReviewTag: "auto-review:mcp-unverified",
+			Reason:    reason,
+		}
 	}
 
 	switch mode {
@@ -291,6 +354,6 @@ func EvaluateToolCall(mode PermissionMode, toolName string, input map[string]any
 		}
 
 	default:
-		return EvaluateToolCall(ModeAcceptEdits, toolName, input)
+		return EvaluateToolCallWithHints(ModeAcceptEdits, toolName, input, hints)
 	}
 }

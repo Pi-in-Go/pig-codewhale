@@ -5,25 +5,26 @@
 ## Upstream Pin
 
 - **Name:** `codewhale-hq/Codewhale`
-- **Version:** `main`
+- **Version:** `v0.10.6`
 - **Repo:** https://github.com/codewhale-hq/Codewhale
-- **Commit:** `0026ae0447c2de4e86a10ea9cfe0859e171dce3c`
+- **Commit:** `145663f17eb86baa111e24a3673132b599d014e5`
 
 ## Summary
 
 | Category | Total | Ported | Host | Designed Out | Gap | In-Scope % | Actionable % | Diff | Runtime | Unit |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `command` | 8 | 8 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 7 |
-| `config` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 0 |
-| `permission` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 0 |
-| `ui` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 0 |
-| **overall** | **11** | **11** | **0** | **0** | **0** | **100.0%** | **100.0%** | **0** | **4** | **7** |
+| `command` | 11 | 11 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 10 |
+| `config` | 4 | 4 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 3 |
+| `permission` | 2 | 2 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 1 |
+| `ui` | 2 | 1 | 0 | 0 | 1 | 50.0% | 50.0% | 0 | 1 | 0 |
+| **overall** | **19** | **18** | **0** | **0** | **1** | **94.7%** | **94.7%** | **0** | **4** | **14** |
 
 ## command
 
 | ID | Name | Status | Proof Tier | Code | Proof / Rationale |
 | --- | --- | --- | --- | --- | --- |
 | `command:fleet` | /fleet | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/extension.go:cmdFleet` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestFleetConfigReadOnlyDropInAndWorkspaceOverlay` |
+| `command:fleet-coordination` | /fleet on\|off\|<task>\|help coordination mode | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/extension.go:cmdFleet` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestCodeWhaleV0105ConfigFleetCoordinationAndResolvedRouteReceipt` |
 | `command:mode` | /mode | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/extension.go:cmdMode` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestPermissionModesAndEvaluation` |
 | `command:receipts` | /receipts (SHA-256 verifiable turn receipts) | `PORTED` | `runtime-proven` | `components/pig-codewhale/extensions/pig-codewhale/receipts.go:VerifyReceipts` | `e2e/codewhale-plan-mode-and-receipts`; `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestReceiptsHashChainAndTamperDetection` |
 | `command:restore` | /restore | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/snapshots.go:RestoreSnapshot` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestWorkspaceSnapshotsCreateAndRestore` |
@@ -31,22 +32,29 @@
 | `command:snapshot` | /snapshot | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/snapshots.go:CreateSnapshot` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestWorkspaceSnapshotsCreateAndRestore` |
 | `command:takeover` | /takeover (bidirectional write-back) | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/sessions.go:AppendCodeWhaleTurn` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestBidirectionalSessionDiscoveryAndWriteBack` |
 | `command:undo` | /undo | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/extension.go:cmdRestore` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestWorkspaceSnapshotsCreateAndRestore` |
+| `receipt:resolved-route` | TurnReceipt resolvedRoute (role, model, coordination) tracking | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/receipts.go:AppendReceipt` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestCodeWhaleV0105ConfigFleetCoordinationAndResolvedRouteReceipt` |
+| `command:role` | /role (session role resolution, persistence and guidance) | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/extension.go:cmdRole` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestCodeWhaleV0106SessionVisibilityAndRoles` |
 
 ## config
 
 | ID | Name | Status | Proof Tier | Code | Proof / Rationale |
 | --- | --- | --- | --- | --- | --- |
 | `config:codewhale-toml-dropin` | ~/.codewhale/config.toml read-only drop-in & .codewhale/fleets.json | `PORTED` | `runtime-proven` | `components/pig-codewhale/extensions/pig-codewhale/fleet.go:LoadCodeWhaleConfig` | `dropin/codewhale-config-readonly-dropin`; `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestFleetConfigReadOnlyDropInAndWorkspaceOverlay` |
+| `config:verbosity-and-chrome-density` | config.toml root verbosity (normal\|concise\|lean) & chrome_density (comfortable\|quiet) | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/fleet.go:LoadCodeWhaleConfig` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestCodeWhaleV0105ConfigFleetCoordinationAndResolvedRouteReceipt` |
+| `config:auto-review-decision` | [auto_review.decision] guardian config and receipt confidence/usage | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/fleet.go:AutoReviewDecisionConfig` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestCodeWhaleV0106ConfigRetiredTablesAndDecisionGuardian`; `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestCodeWhaleV0106AutoReviewMCPCheckAndReceiptEvidence` |
+| `config:retired-config-tables` | [fleet.roles] ignored warning and retired [cloud_facts] registry rejection | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/fleet.go:LoadCodeWhaleConfig` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestCodeWhaleV0106ConfigRetiredTablesAndDecisionGuardian` |
 
 ## permission
 
 | ID | Name | Status | Proof Tier | Code | Proof / Rationale |
 | --- | --- | --- | --- | --- | --- |
 | `policy:5-mode-posture` | 5-mode permission posture (Ask/Accept Edits/Plan/Auto-Review/Full Access) | `PORTED` | `runtime-proven` | `components/pig-codewhale/extensions/pig-codewhale/modes.go:EvaluateToolCall` | `e2e/codewhale-plan-mode-and-receipts`; `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestPermissionModesAndEvaluation` |
+| `policy:auto-review-mcp-check` | Auto-Review checks unverified MCP tools even when declared read-only | `PORTED` | `unit-proven` | `components/pig-codewhale/extensions/pig-codewhale/modes.go:EvaluateToolCallWithHints` | `components/pig-codewhale/extensions/pig-codewhale/extension_test.go:TestCodeWhaleV0106AutoReviewMCPCheckAndReceiptEvidence` |
 
 ## ui
 
 | ID | Name | Status | Proof Tier | Code | Proof / Rationale |
 | --- | --- | --- | --- | --- | --- |
 | `ui:d91-codewhale-tui` | D91 CodeWhale TUI frontend | `PORTED` | `runtime-proven` | `piglets/pig-codewhale/frontend/frontend.go:Frontend` | `pty/codewhale-d91-startup-and-resize`; `piglets/pig-codewhale/frontend/frontend_test.go:TestFrontendStateExtractionAndNoColorCompliance` |
+| `ui:quiet-chrome-density-footer` | Quiet footer chrome_density rendering in TUI frontend | `GAP` | `unproven` | — | Blocked on #206 (piglets/pig-codewhale/frontend/ freeze): quiet footer chrome_density rendering in TUI frontend. |
 
