@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Pi-in-Go/pig-codewhale/main/assets/card.webp" alt="pig-codewhale — PiG Piglet" width="100%">
+</p>
+
 <h1 align="center">pig-codewhale</h1>
 
 <p align="center">
